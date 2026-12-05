@@ -986,3 +986,10 @@ textarea.ask {
 .composer-foot a {
   white-space: nowrap;
 }
+
+/* live activity line on running nodes: "45 steps · last 6s ago" */
+.node .pulse { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted, #8b93a1); margin-top: 4px; }
+.node .pulse .dot { width: 6px; height: 6px; border-radius: 50%; background: #3fb950; animation: crew-blink 1.4s ease-in-out infinite; }
+.node .pulse.quiet { color: #d29922; }
+.node .pulse.quiet .dot { background: #d29922; animation: none; }
+@keyframes crew-blink { 50% { opacity: 0.25; } }

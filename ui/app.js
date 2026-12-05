@@ -198,6 +198,7 @@ function cardNodeContent(c) {
     h('div', { class: 'hd' }, h('span', { class: 'tag' }, a.name), h('span', { class: 'mode' }, c.kind === 'plan' ? '◆ plan' : c.mode === 'write' ? '✎ write' : '◉ read'), c.attempt > 1 ? h('span', { class: 'mode' }, `×${c.attempt}`) : null, h('span', { class: `st ${st}` }, icon)),
     h('div', { class: 'title' }, c.title),
     live ? h('div', { class: 'last' }, live) : null,
+    ACTIVE.has(st) && c.live && c.live.at ? h('div', { class: 'pulse' }, h('span', { class: 'dot' }), `${c.live.tools || 0} steps · last `, h('span', { 'data-ago': c.live.at }, agoShort(c.live.at))) : null,
     h('div', { class: 'ft' }, h('span', { class: 's' }, c.waiting ? (c.broken ? 'blocked by a card' : 'waiting') : STATUS_LABEL[st] || st), h('span', { class: 'grow' }), time, c.effort.input + c.effort.output ? h('span', {}, `${fmtTok(c.effort.input + c.effort.output)} tok`) : null),
   ];
 }
@@ -400,8 +401,17 @@ function zoomAt(mx, my, factor) {
 })();
 
 // live timers on running nodes
+function agoShort(t) {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s}s ago` : `${Math.floor(s / 60)}m ${s % 60}s ago`;
+}
 setInterval(() => {
   for (const el of document.querySelectorAll('.elapsed[data-start]')) el.textContent = fmtMs(Number(el.dataset.base) + (Date.now() - Number(el.dataset.start)));
+  for (const el of document.querySelectorAll('[data-ago]')) {
+    el.textContent = agoShort(Number(el.dataset.ago));
+    // quiet for 3 minutes: say so (it may be thinking, or stuck)
+    el.closest('.pulse, h3, .sec-h')?.classList.toggle('quiet', Date.now() - Number(el.dataset.ago) > 180000);
+  }
 }, 1000);
 
 // ================================================================ ticker
@@ -555,7 +565,7 @@ function cardOverview(v, c) {
       ),
     );
   if (c.check) out.push(sec(`Check · ${c.check.ok ? 'passed' : 'failed'} · ${fmtMs(c.check.ms)}`, h('div', { class: `box mono ${c.check.ok ? '' : 'err'}` }, c.check.output.slice(-2500) || '(no output)')));
-  if (ACTIVE.has(c.status) && c.live && c.live.last) out.push(sec('Now', h('div', { class: 'box mono' }, c.live.last)));
+  if (ACTIVE.has(c.status) && c.live && c.live.last) out.push(sec(c.live.at ? h('span', {}, `Now · ${c.live.tools || 0} steps · last `, h('span', { 'data-ago': c.live.at }, agoShort(c.live.at))) : 'Now', h('div', { class: 'box mono' }, c.live.last)));
   out.push(sec('Task', h('div', { class: 'box' }, c.body)));
   if (c.files && c.files.length) out.push(sec('May change', h('div', { class: 'files' }, ...c.files.map((f) => h('div', {}, f)))));
   if (c.notes && c.notes.length) out.push(sec('Notes for later attempts', ...c.notes.map((n) => h('div', { class: 'box', style: 'margin-bottom:5px' }, n))));
