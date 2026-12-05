@@ -340,7 +340,12 @@ const paired = new Set();
 const besidePane = (run) => !!(run.lead && run.lead.sessionId && paired.has(run.lead.sessionId));
 function setPaired(sessionId, on) {
   if (!sessionId) return;
-  if (!on) return void paired.delete(sessionId);
+  if (!on) {
+    paired.delete(sessionId);
+    // the pane closed: the chat gets its progress card back for work still going on
+    for (const run of crew.runs.values()) if (run.lead.sessionId === sessionId && run.status === 'running' && !crew.isSettled(run)) showCard(run);
+    return;
+  }
   paired.add(sessionId);
   if (activityOk()) for (const run of crew.runs.values()) if (run.lead.sessionId === sessionId) vice.activity.close(`run-${run.id}`).catch(() => {});
 }
@@ -400,6 +405,34 @@ crew.on('change', (runId) => {
       send('usage', crew.usage());
     }, 400);
 });
+// ------------------------------------------------------------------ the lead chat closed
+// Its helpers would go on spending quota for results nobody reads: stop the cards still to come
+// or running. Finished and merged work stays on the run's branch (Finish or Remove it in Crew).
+const leadGone = new Map(); // sessionId -> misses in a row
+setInterval(async () => {
+  if (!vice.sessions || typeof vice.sessions.get !== 'function') return;
+  const ids = new Set();
+  for (const run of crew.runs.values()) if (run.status === 'running' && run.lead.sessionId && run.cards.some((c) => !['done', 'failed', 'cancelled', 'blocked'].includes(c.status))) ids.add(run.lead.sessionId);
+  for (const id of ids) {
+    let alive = true;
+    try {
+      alive = !!(await vice.sessions.get(id));
+    } catch {
+      alive = true; // unsure: leave it running
+    }
+    const misses = alive ? 0 : (leadGone.get(id) || 0) + 1;
+    leadGone.set(id, misses);
+    if (misses < 2) continue; // gone for a whole minute (not a restart)
+    leadGone.delete(id);
+    for (const run of crew.runs.values()) {
+      if (run.lead.sessionId !== id || run.status !== 'running') continue;
+      crew.event(run, null, 'run-idle', 'The lead chat was closed: its open cards were stopped. Finished work stays on the branch.');
+      await crew.stop(run.id).catch(() => {});
+      closeCard(run.id);
+    }
+  }
+}, 30000).unref?.();
+
 // log lines only matter to an open Crew tab
 crew.on('log', (run, card, entries) => {
   if (typeof vice.ui.isOpen !== 'function' || vice.ui.isOpen()) send('log', { run, card, entries });
