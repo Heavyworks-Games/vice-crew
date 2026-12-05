@@ -30,7 +30,60 @@ const avail = (id) => {
 };
 
 const settings = () => mergeSettings(vice.storage.get('settings', {}) || {});
-const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a) });
+// ------------------------------------------------------------------ Antigravity quota
+// `agy usage`: per pool ("Gemini Models", "Claude and GPT models") the weekly and 5-hour limits
+// left. Polled every 5 minutes and after each agy card; auto routing uses the lower of the two.
+const quota = { at: 0, pools: {} };
+function quotaByAgent() {
+  const out = {};
+  for (const a of Object.values(AGENTS)) {
+    const p = a.pool && quota.pools[a.pool];
+    if (p) out[a.id] = Math.min(p.weekly == null ? 100 : p.weekly, p.fiveHour == null ? 100 : p.fiveHour);
+  }
+  return out;
+}
+let quotaBusy = false;
+function refreshQuota() {
+  if (quotaBusy) return;
+  quotaBusy = true;
+  const s = settings();
+  execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['usage'], { windowsHide: true, timeout: 30000 }, (err, stdout) => {
+    quotaBusy = false;
+    if (err) return;
+    const pools = {};
+    for (const line of String(stdout).split(/\r?\n/)) {
+      const [pool, what, pct, reset] = line.split('	');
+      const n = parseInt(pct, 10);
+      if (!pool || Number.isNaN(n)) continue;
+      const p = (pools[pool] = pools[pool] || {});
+      if (/week/i.test(what)) (p.weekly = n), (p.weeklyReset = reset);
+      else if (/five|5/i.test(what)) (p.fiveHour = n), (p.fiveHourReset = reset);
+    }
+    if (!Object.keys(pools).length) return;
+    quota.pools = pools;
+    quota.at = Date.now();
+    send('quota', quotaView());
+  });
+}
+function quotaView() {
+  const left = quotaByAgent();
+  const out = {};
+  for (const a of Object.values(AGENTS)) {
+    const p = a.pool && quota.pools[a.pool];
+    if (p) out[a.id] = { left: left[a.id], weekly: p.weekly, fiveHour: p.fiveHour, weeklyReset: p.weeklyReset, fiveHourReset: p.fiveHourReset, pool: a.pool };
+  }
+  return out;
+}
+const quotaLine = () => {
+  const v = quotaView();
+  const parts = Object.entries(v).map(([id, q]) => `${AGENTS[id].name} ${q.left}%`);
+  return parts.length ? `Antigravity quota left (lower of weekly / 5 h): ${parts.join(', ')}.` : '';
+};
+
+const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a), quota: quotaByAgent });
+// first look shortly after start, then every 3 minutes (cheap: agy only asks the server)
+setTimeout(refreshQuota, 4000).unref?.();
+setInterval(refreshQuota, 180000).unref?.();
 try {
   crew.load();
 } catch (err) {
@@ -80,7 +133,7 @@ const CARD_SCHEMA = {
     title: { type: 'string' },
     body: { type: 'string', description: 'Everything the helper needs: goal, context, exact steps, what done means. The helper sees nothing else.' },
     mode: { type: 'string', enum: ['read', 'write'], description: 'read: research / review, no changes. write: code changes (merged by Crew).' },
-    agent: { type: 'string', enum: ['auto', 'codex', 'gemini'], description: 'auto (default): gemini for read, codex for write.' },
+    agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'agclaude'], description: 'auto (default): codex writes, gemini reads, heavy reads go to agclaude (Claude via Antigravity, a separate quota); it follows the quotas left.' },
     tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Model size (default standard). light: search, listing, short summaries, mechanical edits. heavy: only tricky design, subtle bugs, careful review.' },
     files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
     after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
@@ -171,6 +224,7 @@ const tools = {
     return 'The Crew pane is open next to this chat; your runs show up there live.';
   },
   async post(args, meta) {
+    if (Date.now() - quota.at > 60000) refreshQuota();
     const cwd = args.cwd || (await sessionCwd(meta));
     if (!cwd) throw new Error('Give cwd: the absolute project folder.');
     const run = await crew.post({ ...args, cwd, lead: { agent: meta.agent, sessionId: meta.sessionId } });
@@ -178,6 +232,8 @@ const tools = {
     const lines = [`Posted run ${run.id} "${run.title}" with ${run.cards.length} card(s):`];
     for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
     if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\`` : ''}.`);
+    const ql = quotaLine();
+    if (ql) lines.push(ql);
     lines.push(waitHint(run, meta.agent));
     return lines.join('\n');
   },
@@ -342,9 +398,12 @@ crew.on('change', (runId) => {
         send('run', run ? { id, summary: crew.summary(run), view: crew.view(id) } : { id, removed: true });
       }
       send('usage', crew.usage());
-    }, 150);
+    }, 400);
 });
-crew.on('log', (run, card, entries) => send('log', { run, card, entries }));
+// log lines only matter to an open Crew tab
+crew.on('log', (run, card, entries) => {
+  if (typeof vice.ui.isOpen !== 'function' || vice.ui.isOpen()) send('log', { run, card, entries });
+});
 
 const notified = new Set();
 crew.on('change', (runId) => {
@@ -444,7 +503,7 @@ let modelCache = null;
 async function listModels() {
   if (modelCache && Date.now() - modelCache.t < 600000) return modelCache.list;
   const s = settings();
-  const list = { codex: [], gemini: [] };
+  const list = { codex: [], gemini: [], agclaude: [] };
   try {
     const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
     const j = JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'));
@@ -460,7 +519,7 @@ async function listModels() {
   );
   for (const line of out.split(/\r?\n/)) {
     const m = line.match(/^([\w.-]+)\t(.+)$/);
-    if (m) list.gemini.push({ id: m[1], label: m[2].trim(), note: '' });
+    if (m) list[/claude|gpt/i.test(m[1]) ? 'agclaude' : 'gemini'].push({ id: m[1], label: m[2].trim(), note: '' });
   }
   modelCache = { t: Date.now(), list };
   return list;
@@ -473,7 +532,7 @@ const api = {
     // a launch from the New menu that the tab has not shown yet (it was opening)
     const launch = pendingLaunch && Date.now() - pendingLaunch.t < 60000 ? pendingLaunch : null;
     pendingLaunch = null;
-    return { runs, launch, settings: settings(), usage: crew.usage(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+    return { runs, launch, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
   },
   /** The tab showed the launch it got live. */
   paired(sessionId, on) {

@@ -257,6 +257,43 @@ test('tiers: each card runs with the model and effort of its tier', async () => 
   assert.match(crew.cardLine(run, run.cards[0]), /\[Gemini, read, light\]/);
 });
 
+test('auto spreads cards over the helpers and their quotas', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-data-'));
+  let q = {};
+  const all = { codex: agents.codex, gemini: agents.gemini, agclaude: { ...agents.gemini, id: 'agclaude', name: 'AG Claude' } };
+  const crew = new Crew({ dataDir, agents: all, settings: () => ({}), quota: () => q });
+  const pick = (mode, tier) => crew.pickAgent('auto', mode, tier);
+  assert.equal(pick('write', 'standard'), 'codex');
+  assert.equal(pick('read', 'standard'), 'gemini');
+  assert.equal(pick('read', 'heavy'), 'agclaude', 'heavy reads use the Claude pool');
+  q = { gemini: 15, agclaude: 90 };
+  assert.equal(pick('read', 'light'), 'agclaude', 'Gemini running low: the other pool takes over');
+  q = { gemini: 80, agclaude: 5 };
+  assert.equal(pick('read', 'heavy'), 'gemini', 'an empty pool is skipped');
+  assert.equal(crew.pickAgent('agclaude', 'read'), 'agclaude', 'an explicit pick is kept');
+});
+
+test('a huge repo gets sparse worktrees: code only, plus the files a card names', async () => {
+  const repo = makeRepo();
+  fs.mkdirSync(path.join(repo, 'Assets'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'Assets', 'Player.cs'), 'class Player {}\n');
+  fs.writeFileSync(path.join(repo, 'Assets', 'Level.unity'), 'scene\n');
+  fs.writeFileSync(path.join(repo, 'Assets', 'Hero.prefab'), 'prefab\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'assets');
+  const crew = makeCrew({ bigRepoFiles: 2 });
+  const run = await crew.post({ cwd: repo, cards: [{ id: 'w', title: 'w', body: 'WRITE Assets/Hero.prefab changed', mode: 'write', agent: 'codex', files: ['Assets/Hero.prefab'] }] });
+  await settle(crew, run);
+  assert.equal(run.big, true);
+  const card = run.cards[0];
+  assert.equal(card.status, 'done', card.error);
+  assert.equal(card.sparse, true);
+  assert.ok(fs.existsSync(path.join(run.intDir, 'Assets', 'Player.cs')), 'code is checked out');
+  assert.ok(!fs.existsSync(path.join(run.intDir, 'Assets', 'Level.unity')), 'other assets are not');
+  assert.equal(git(run.intDir, 'show', 'HEAD:Assets/Hero.prefab'), 'changed', 'the named file was changed and merged');
+  assert.equal(git(run.intDir, 'show', 'HEAD:Assets/Level.unity'), 'scene', 'files outside the checkout stay in the commit');
+});
+
 test('post validates cards', async () => {
   const repo = makeRepo();
   const crew = makeCrew();

@@ -1003,3 +1003,29 @@ textarea.ask {
 /* tier chip on nodes */
 .node .mode.tier-light { color: #3fb950; }
 .node .mode.tier-heavy { color: #d29922; }
+
+/* Antigravity quota left on the agy meters */
+.meter .quota { font-size: 11px; padding: 0 5px; border-radius: 6px; background: rgba(63, 185, 80, 0.14); color: #3fb950; }
+.meter .quota.low { background: rgba(210, 153, 34, 0.16); color: #d29922; }
+
+/* ---------------------------------------------------------------- performance
+   Running work is shown with cheap effects: opacity / transform (compositor) or a few repaints a
+   second, never full-rate repaints (no animated conic gradients, filters or box-shadows). */
+.edge.flow { filter: none; animation: flow 1.6s steps(8) infinite; }
+.hero .e { animation: flow 1.6s steps(8) infinite; }
+.node.running::after {
+  background: none;
+  padding: 0;
+  border: 1.5px solid var(--c);
+  -webkit-mask: none;
+  mask: none;
+  animation: crew-breathe 2.4s ease-in-out infinite;
+  will-change: opacity;
+}
+@keyframes crew-breathe { 50% { opacity: 0.3; } }
+.dot.running { box-shadow: none; animation: crew-blink 1.4s ease-in-out infinite; }
+.node.blocked { animation: none; box-shadow: 0 0 0 3px rgba(240, 180, 41, 0.25), 0 6px 22px rgba(0, 0, 0, 0.28); }
+.st.running, .st.merging, .st.checking { will-change: transform; }
+/* tab hidden: nothing moves */
+body.idle *, body.idle *::before, body.idle *::after { animation-play-state: paused !important; }
+.node.agclaude { --c: #c084fc; }

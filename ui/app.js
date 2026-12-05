@@ -42,6 +42,7 @@ const S = {
   runs: [],
   settings: null,
   usage: {},
+  quota: {},
   agents: [],
   features: {},
   skill: {},
@@ -81,7 +82,7 @@ function runDot(r) {
 async function refresh() {
   const st = await api('state');
   if (st.launch && !LEAD) setTimeout(() => newRunDialog(st.launch.cwd), 50);
-  Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, agents: st.agents, features: st.features, skill: st.skill });
+  Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, quota: st.quota || {}, agents: st.agents, features: st.features, skill: st.skill });
   if (S.sel && !S.runs.some((r) => r.id === S.sel)) S.sel = null;
   if (!S.sel && S.runs.length) S.sel = S.runs[0].id;
   S.view = S.sel ? await api('run', S.sel) : null;
@@ -124,12 +125,16 @@ function renderUsage() {
   put(box, 
     ...S.agents.map((a) => {
       const u = S.usage[a.id] || { today: 0, running: 0 };
+      const q = (S.quota || {})[a.id];
+      if (S.settings && S.settings.agents[a.id] && S.settings.agents[a.id].enabled === false && !u.cards) return null;
+      const qTitle = q ? ` · ${q.pool}: ${q.weekly}% of the weekly and ${q.fiveHour}% of the 5-hour limit left` : '';
       return h(
         'div',
-        { class: 'meter', title: `${a.name}: ${fmtTok(u.today)} tokens in the last 24 h · ${u.cards || 0} cards in all` },
+        { class: 'meter', title: `${a.name}: ${fmtTok(u.today)} tokens in the last 24 h · ${u.cards || 0} cards in all${qTitle}` },
         h('i', { class: `dot${u.running ? ' running' : ''}`, style: `background:${a.color}` }),
         a.name,
         h('b', {}, fmtTok(u.today)),
+        q ? h('span', { class: `quota${q.left < 25 ? ' low' : ''}` }, `${q.left}%`) : null,
         u.running ? h('i', {}, `${u.running} working`) : null,
       );
     }),
@@ -406,6 +411,7 @@ function agoShort(t) {
   return s < 60 ? `${s}s ago` : `${Math.floor(s / 60)}m ${s % 60}s ago`;
 }
 setInterval(() => {
+  if (document.hidden) return;
   for (const el of document.querySelectorAll('.elapsed[data-start]')) el.textContent = fmtMs(Number(el.dataset.base) + (Date.now() - Number(el.dataset.start)));
   for (const el of document.querySelectorAll('[data-ago]')) {
     el.textContent = agoShort(Number(el.dataset.ago));
@@ -766,7 +772,7 @@ async function settingsDialog() {
     const c = s.agents[a.id] || {};
     const f = {
       enabled: h('input', { type: 'checkbox', checked: c.enabled }),
-      bin: h('input', { type: 'text', value: c.bin || '', placeholder: a.id === 'gemini' ? 'agy (Antigravity CLI)' : 'codex' }),
+      bin: h('input', { type: 'text', value: c.bin || '', placeholder: a.id === 'codex' ? 'codex' : 'agy (Antigravity CLI)' }),
       tiers: tierPickers(a, c),
       parallel: h('input', { type: 'number', min: 1, max: 8, value: c.parallel || 2 }),
       permission: h('select', {}, h('option', { value: 'sandbox' }, 'Sandboxed (recommended)'), h('option', { value: 'full' }, 'Full access, no prompts')),
@@ -915,18 +921,41 @@ window.vice.on('run', async (msg) => {
   renderEmpty();
   if (msg.id !== S.sel) return;
   S.view = msg.view;
+  scheduleRender();
+});
+
+// Live updates arrive several times a second while helpers work: draw at most every 400 ms, and
+// not at all while the tab is hidden (once when it shows again).
+let renderTimer = null;
+let lastRender = 0;
+let dirty = false;
+function scheduleRender() {
+  dirty = true;
+  if (document.hidden || renderTimer) return;
+  renderTimer = setTimeout(flushRender, Math.max(0, 400 - (Date.now() - lastRender)));
+}
+function flushRender() {
+  renderTimer = null;
+  if (!dirty || document.hidden || !S.view) return;
+  dirty = false;
+  lastRender = Date.now();
   renderRunbar();
   renderGraph();
   renderTicker();
   if (S.tab === 'overview') renderInspector(false);
-  else if (S.tab !== 'log') {
-    /* diff / prompt stay as they are */
-  }
+}
+document.addEventListener('visibilitychange', () => {
+  document.body.classList.toggle('idle', document.hidden);
+  if (!document.hidden && dirty) scheduleRender();
 });
 window.vice.on('launch', ({ cwd }) => {
   if (LEAD) return;
   api('launchSeen').catch(() => {});
   newRunDialog(cwd);
+});
+window.vice.on('quota', (q) => {
+  S.quota = q || {};
+  renderUsage();
 });
 window.vice.on('usage', (u) => {
   S.usage = u;

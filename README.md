@@ -57,6 +57,14 @@ The final answer of every helper is enforced as JSON (`codex --output-schema`, `
 `{ action: submit | block, summary, question }`. Big ignored folders (`node_modules` by default)
 are shared into worktrees as junctions so checks run, and are never committed or deleted.
 
+**AG Claude** is a third helper: Claude (and GPT) models through Antigravity, billed by Google from
+a pool separate from Gemini's. `auto` sends heavy reads there, follows `agy usage` (polled every 3
+minutes) and moves work to the other pool when one runs low, so neither quota goes to waste.
+
+**Big repositories** (over 1 GB or 40 000 tracked files, e.g. a Unity project) get sparse worktrees:
+only code and text files, plus the files a card names, are checked out; Git LFS files are never
+downloaded and checkout hooks are skipped in Crew's worktrees.
+
 Ideas from [imece](https://github.com/c1982/imece): self-contained cards in short sentences, a
 result contract instead of tools for helpers, a fresh process per card, waiting without turns,
 waves merged on an integration branch, effort reported per result.
