@@ -385,6 +385,16 @@ skillState()
   .catch(() => {});
 if (typeof vice.on === 'function') vice.on('uninstall', () => removeSkill());
 
+// ------------------------------------------------------------------ New menu -> Crew for a folder
+
+let pendingLaunch = null;
+if (typeof vice.on === 'function') {
+  vice.on('launch', ({ cwd } = {}) => {
+    pendingLaunch = { cwd: cwd || '', t: Date.now() };
+    send('launch', pendingLaunch);
+  });
+}
+
 // ------------------------------------------------------------------ the tab's API
 
 function probe(bin, args) {
@@ -396,7 +406,15 @@ function probe(bin, args) {
 const api = {
   async state() {
     const runs = [...crew.runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => crew.summary(r));
-    return { runs, settings: settings(), usage: crew.usage(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+    // a launch from the New menu that the tab has not shown yet (it was opening)
+    const launch = pendingLaunch && Date.now() - pendingLaunch.t < 60000 ? pendingLaunch : null;
+    pendingLaunch = null;
+    return { runs, launch, settings: settings(), usage: crew.usage(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+  },
+  /** The tab showed the launch it got live. */
+  launchSeen() {
+    pendingLaunch = null;
+    return true;
   },
   run: (id) => crew.view(id),
   log: (run, card) => crew.readLog(run, card),
@@ -407,7 +425,10 @@ const api = {
   async prompt(runId, cardId) {
     const run = crew.get(runId);
     const card = crew.card(run, cardId);
-    return require('./lib/prompt').cardPrompt(card, { run, workDir: card.workDir || run.cwd, attempt: Math.max(1, card.attempt), notes: card.notes });
+    const P = require('./lib/prompt');
+    const workDir = card.workDir || run.cwd;
+    if (card.kind === 'plan') return P.planPrompt(card, { run, workDir, agents: crew.agentsOn(), notes: card.notes });
+    return P.cardPrompt(card, { run, workDir, attempt: Math.max(1, card.attempt), notes: card.notes });
   },
   decide: (run, card, action, note) => crew.decide(run, card, action, note),
   async stop(run) {

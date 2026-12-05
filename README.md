@@ -10,6 +10,9 @@ Claude (lead) ──crew_post──▶ Crew ──▶ Codex  (codex exec)   ─�
 Claude ◀──crew_wait── short results ◀── merge + check ◀──────┘   crew/<run>/integration
 ```
 
+- **New crew in one sentence.** Vice's sidebar **New ▾ → Crew** opens a one-box composer for the
+  selected folder: say what to do, and a planner helper (Gemini by default) splits it into cards
+  and starts them. No Claude tokens at all.
 - **Task cards.** Claude splits a job into self-contained cards (read or write) with an optional
   order (`after`). Independent cards run in parallel.
 - **No tokens on git work.** Every write card works in its own worktree. Crew commits, merges into

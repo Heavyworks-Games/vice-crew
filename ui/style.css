@@ -947,3 +947,42 @@ textarea {
   border: 3px solid transparent;
   background-clip: content-box;
 }
+
+/* ---------------------------------------------------------------- composer */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--elev);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 6px 5px 11px;
+  margin-bottom: 10px;
+}
+.folder-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+textarea.ask {
+  min-height: 130px;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 11px 13px;
+}
+.composer-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 7px 2px 4px;
+}
+.composer-foot a {
+  white-space: nowrap;
+}

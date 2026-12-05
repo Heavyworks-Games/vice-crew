@@ -73,6 +73,7 @@ function runDot(r) {
 
 async function refresh() {
   const st = await api('state');
+  if (st.launch) setTimeout(() => newRunDialog(st.launch.cwd), 50);
   Object.assign(S, { runs: st.runs, settings: st.settings, usage: st.usage, agents: st.agents, features: st.features, skill: st.skill });
   if (S.sel && !S.runs.some((r) => r.id === S.sel)) S.sel = null;
   if (!S.sel && S.runs.length) S.sel = S.runs[0].id;
@@ -187,7 +188,7 @@ function cardNodeContent(c) {
   const live = ACTIVE.has(st) && c.live && c.live.last ? c.live.last : st === 'blocked' ? c.question : st === 'failed' ? String(c.error || '').split('\n')[0] : c.result && c.result.summary ? c.result.summary.split('\n')[0] : '';
   const time = ACTIVE.has(st) ? h('span', { class: 'elapsed', 'data-start': c.startedAt, 'data-base': c.effort.ms }, fmtMs(c.effort.ms + (Date.now() - c.startedAt))) : c.effort.ms ? h('span', {}, fmtMs(c.effort.ms)) : null;
   return [
-    h('div', { class: 'hd' }, h('span', { class: 'tag' }, a.name), h('span', { class: 'mode' }, c.mode === 'write' ? '✎ write' : '◉ read'), c.attempt > 1 ? h('span', { class: 'mode' }, `×${c.attempt}`) : null, h('span', { class: `st ${st}` }, icon)),
+    h('div', { class: 'hd' }, h('span', { class: 'tag' }, a.name), h('span', { class: 'mode' }, c.kind === 'plan' ? '◆ plan' : c.mode === 'write' ? '✎ write' : '◉ read'), c.attempt > 1 ? h('span', { class: 'mode' }, `×${c.attempt}`) : null, h('span', { class: `st ${st}` }, icon)),
     h('div', { class: 'title' }, c.title),
     live ? h('div', { class: 'last' }, live) : null,
     h('div', { class: 'ft' }, h('span', { class: 's' }, c.waiting ? (c.broken ? 'blocked by a card' : 'waiting') : STATUS_LABEL[st] || st), h('span', { class: 'grow' }), time, c.effort.input + c.effort.output ? h('span', {}, `${fmtTok(c.effort.input + c.effort.output)} tok`) : null),
@@ -653,56 +654,59 @@ function finishDialog(v) {
   );
 }
 
-function newRunDialog() {
-  const folder = h('input', { type: 'text', placeholder: 'C:\\code\\my-project', value: (S.view && S.view.cwd) || '' });
-  const title = h('input', { type: 'text', placeholder: 'What is this run for?' });
-  const check = h('input', { type: 'text', placeholder: 'e.g. npm run typecheck (optional)' });
-  const list = h('div');
-  const addCard = () => {
-    const el = h(
-      'div',
-      { class: 'cardform' },
-      h('div', { class: 'row' }, h('input', { type: 'text', placeholder: 'Card title', 'data-k': 'title' }), h('select', { 'data-k': 'agent' }, h('option', { value: 'auto' }, 'Auto'), ...S.agents.map((a) => h('option', { value: a.id }, a.name))), h('select', { 'data-k': 'mode' }, h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Write code'))),
-      h('textarea', { placeholder: 'The task. The helper sees only this text and the folder.', 'data-k': 'body' }),
-      h('div', { style: 'text-align:right;margin-top:4px' }, h('button', { class: 'btn ghost', onclick: () => el.remove() }, 'Remove')),
-    );
-    list.append(el);
+// The one-box composer: a folder (from Vice's New menu, or the last one) and what to do.
+// A planner helper splits the request into cards; nothing else to fill in.
+const LAST_FOLDER = 'crew.lastFolder';
+function newRunDialog(cwd) {
+  let folder = cwd || localStorage.getItem(LAST_FOLDER) || (S.view && S.view.cwd) || '';
+  const folderLabel = h('span', { class: 'folder-path', title: folder }, folder || 'No folder chosen');
+  const setFolder = (f) => {
+    folder = f || '';
+    folderLabel.textContent = folder || 'No folder chosen';
+    folderLabel.title = folder;
   };
-  addCard();
+  const ask = h('textarea', { class: 'ask', placeholder: 'What should the crew do?\ne.g. Add input validation to every IPC handler in electron/ and write tests for it' });
+  const check = h('input', { type: 'text', placeholder: 'Check after each change, e.g. npm run typecheck (empty: the planner picks one)' });
+  const more = h('div', { class: 'field', hidden: true }, check);
+  const planner = (S.settings && S.settings.planner) || 'gemini';
+  const go = async () => {
+    const text = ask.value.trim();
+    if (!text) return ask.focus();
+    if (!folder) return alertBox('Choose a folder first.');
+    start.disabled = true;
+    try {
+      const id = await api('post', { cwd: folder, plan: text, check: check.value.trim() });
+      localStorage.setItem(LAST_FOLDER, folder);
+      closeModal();
+      await refresh();
+      select(id);
+    } catch (err) {
+      start.disabled = false;
+      alertBox(err);
+    }
+  };
+  const start = h('button', { class: 'btn primary', onclick: go }, 'Start  ⏎');
+  ask.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) {
+      e.preventDefault();
+      go();
+    }
+  });
   openModal(
-    h('h2', {}, 'New run'),
-    h('p', { class: 'hint', style: 'margin-top:-6px' }, 'Usually Claude posts runs with crew_post. Here you can give helpers work yourself.'),
-    h('div', { class: 'field' }, h('label', {}, 'Folder'), h('div', { class: 'row' }, folder, h('button', { class: 'btn', onclick: async () => (folder.value = (await api('pickFolder')) || folder.value) }, 'Browse…'))),
-    h('div', { class: 'field' }, h('label', {}, 'Title'), title),
-    h('div', { class: 'field' }, h('label', {}, 'Check after each merge'), check),
-    h('div', { class: 'field' }, h('label', {}, 'Cards (they run in parallel)'), list, h('button', { class: 'btn ghost', onclick: addCard }, '＋ Add card')),
+    h('h2', {}, 'New crew'),
     h(
       'div',
-      { class: 'foot' },
-      h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'),
-      h(
-        'button',
-        {
-          class: 'btn primary',
-          onclick: async () => {
-            const cards = [...list.children].map((el, i) => {
-              const get = (k) => el.querySelector(`[data-k="${k}"]`).value.trim();
-              return { id: `c${i + 1}`, title: get('title') || `Card ${i + 1}`, agent: get('agent'), mode: get('mode'), body: get('body') };
-            });
-            try {
-              const id = await api('post', { title: title.value.trim() || cards[0].title, cwd: folder.value.trim(), check: check.value.trim(), cards });
-              closeModal();
-              await refresh();
-              select(id);
-            } catch (err) {
-              alertBox(err);
-            }
-          },
-        },
-        'Start',
-      ),
+      { class: 'folder-row' },
+      h('span', { class: 'folder-icon' }, '📁'),
+      folderLabel,
+      h('button', { class: 'btn ghost', onclick: async () => setFolder((await api('pickFolder')) || folder) }, 'Change'),
     ),
+    ask,
+    h('div', { class: 'composer-foot' }, h('span', { class: 'hint' }, `${AGENT(planner).name} splits it into cards, then Codex and Gemini work on them. Enter to start, Shift+Enter for a new line.`), h('a', { href: '#', class: 'hint', onclick: (e) => (e.preventDefault(), (more.hidden = !more.hidden)) }, 'Options')),
+    more,
+    h('div', { class: 'foot' }, h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'), start),
   );
+  setTimeout(() => ask.focus(), 30);
 }
 
 async function settingsDialog() {
@@ -787,7 +791,7 @@ async function settingsDialog() {
   for (const [id, r] of Object.entries(d)) if (det[id]) (det[id].textContent = r.ok ? `✓ ${r.version}` : `✕ ${r.error}`), (det[id].className = r.ok ? 'ok' : 'bad');
 }
 
-$('btn-new').onclick = newRunDialog;
+$('btn-new').onclick = () => newRunDialog();
 $('btn-settings').onclick = settingsDialog;
 
 // ================================================================ empty state
@@ -814,7 +818,7 @@ function renderEmpty() {
         h('div', {}, h('b', {}, '2'), h('span', {}, 'Optional: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), settingsDialog()) }, 'install the /crew skill'), ' so Claude knows when to delegate.')),
         h('div', {}, h('b', {}, '3'), h('span', {}, 'Ask Claude: ', h('code', {}, '/crew map every IPC call in electron/ and summarise it'))),
       ),
-      h('div', {}, h('button', { class: 'btn primary', onclick: newRunDialog }, 'Start a run yourself'), ' ', h('button', { class: 'btn', onclick: settingsDialog }, 'Settings')),
+      h('div', {}, h('button', { class: 'btn primary', onclick: () => newRunDialog() }, 'New crew'), ' ', h('button', { class: 'btn', onclick: settingsDialog }, 'Settings')),
     ),
   );
 }
@@ -844,6 +848,10 @@ window.vice.on('run', async (msg) => {
   else if (S.tab !== 'log') {
     /* diff / prompt stay as they are */
   }
+});
+window.vice.on('launch', ({ cwd }) => {
+  api('launchSeen').catch(() => {});
+  newRunDialog(cwd);
 });
 window.vice.on('usage', (u) => {
   S.usage = u;

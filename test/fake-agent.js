@@ -17,9 +17,13 @@ process.stdin.on('end', async () => {
   const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   const done = [];
   for (const line of input.split('\n')) {
-    const m = line.match(/^(WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP)\b ?(.*)$/);
+    const m = line.match(/^(PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP)\b ?(.*)$/);
     if (!m) continue;
     const [, cmd, rest] = m;
+    if (cmd === 'PLANJSON') {
+      out({ final: { action: 'submit', summary: 'planned', question: '', ...JSON.parse(rest) } });
+      return;
+    }
     if (cmd === 'WRITE' || cmd === 'APPEND') {
       const sp = rest.indexOf(' ');
       const file = rest.slice(0, sp);

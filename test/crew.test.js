@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { Crew } = require('../lib/crew');
+const { parseResult } = require('../lib/agents');
 
 const FAKE = path.join(__dirname, 'fake-agent.js');
 const fakeAgent = (id) => ({
@@ -27,7 +28,7 @@ const fakeAgent = (id) => ({
         }
         return [{ kind: 'tool', text: ev.log }];
       },
-      end: () => ({ result: st.final, finalText: '', usage: st.usage, error: '' }),
+      end: () => ({ result: st.final ? parseResult(JSON.stringify(st.final)) : null, finalText: '', usage: st.usage, error: '' }),
     };
   },
 });
@@ -206,6 +207,38 @@ test('isolated read cards run in a snapshot with uncommitted changes and cannot 
   assert.ok(!fs.existsSync(path.join(repo, 'stray.txt')), "the helper's write did not reach the folder");
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'uncommitted\n', 'the folder is untouched');
   assert.ok(!fs.existsSync(run.cards[0].worktree), 'the snapshot is removed');
+});
+
+test('a plain request: the planner card splits it, its cards run after it', async () => {
+  const repo = makeRepo();
+  const crew = makeCrew();
+  const plan = { title: 'Two files', check: 'git status', cards: [
+    { id: 'one', title: 'one', body: 'WRITE one.txt 1', mode: 'write', agent: 'codex', files: ['one.txt'], after: [] },
+    { id: 'two', title: 'two', body: 'WRITE two.txt 2', mode: 'write', agent: 'auto', files: [], after: ['one'] },
+  ] };
+  const run = await crew.post({ cwd: repo, plan: `make two files
+PLANJSON ${JSON.stringify(plan)}` });
+  assert.equal(run.cards.length, 1);
+  assert.equal(run.cards[0].kind, 'plan');
+  assert.equal(run.cards[0].agent, 'gemini', 'Gemini plans by default');
+  assert.equal(run.title, 'make two files');
+  assert.ok(!run.intDir, 'no worktree before there is write work');
+  await settle(crew, run);
+  assert.deepEqual(run.cards.map((c) => [c.id, c.status]), [['plan', 'done'], ['one', 'done'], ['two', 'done']]);
+  assert.deepEqual(run.cards[1].after, ['plan'], 'root cards come after the planner');
+  assert.deepEqual(run.cards[2].after, ['one']);
+  assert.equal(run.title, 'Two files');
+  assert.equal(run.check, 'git status');
+  assert.equal(git(run.intDir, 'show', 'HEAD:two.txt'), '2');
+});
+
+test('a bad plan is sent back to the planner', async () => {
+  const repo = makeRepo();
+  const crew = makeCrew({ maxAttempts: 1 });
+  const run = await crew.post({ cwd: repo, plan: `PLANJSON ${JSON.stringify({ title: 'x', check: '', cards: [] })}` });
+  await settle(crew, run);
+  assert.equal(run.cards[0].status, 'failed');
+  assert.match(run.cards[0].error, /plan had no cards/);
 });
 
 test('post validates cards', async () => {
