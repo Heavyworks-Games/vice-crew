@@ -993,3 +993,13 @@ textarea.ask {
 .node .pulse.quiet { color: #d29922; }
 .node .pulse.quiet .dot { background: #d29922; animation: none; }
 @keyframes crew-blink { 50% { opacity: 0.25; } }
+
+/* Settings: model per tier */
+.tiers { display: grid; gap: 6px; margin: 8px 0 10px; }
+.tiers-h, .tier-row { display: grid; grid-template-columns: 210px 1fr 110px; gap: 8px; align-items: center; }
+.tiers-h { font-size: 11px; color: var(--muted, #8b93a1); text-transform: uppercase; letter-spacing: 0.04em; }
+.tier-name { display: flex; flex-direction: column; font-weight: 600; font-size: 12px; }
+.tier-name small { font-weight: 400; color: var(--muted, #8b93a1); font-size: 11px; }
+/* tier chip on nodes */
+.node .mode.tier-light { color: #3fb950; }
+.node .mode.tier-heavy { color: #d29922; }

@@ -1,27 +1,98 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "summary", "question", "title", "check", "cards"],
+  "required": [
+    "action",
+    "summary",
+    "question",
+    "title",
+    "check",
+    "cards"
+  ],
   "properties": {
-    "action": { "type": "string", "enum": ["submit", "block"] },
-    "summary": { "type": "string", "description": "One or two lines: how you split the work." },
-    "question": { "type": "string", "description": "For block: one clear question. Else empty." },
-    "title": { "type": "string", "description": "A short title for the whole job." },
-    "check": { "type": "string", "description": "A command that must pass after each code change (for example npm run typecheck), or empty." },
+    "action": {
+      "type": "string",
+      "enum": [
+        "submit",
+        "block"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "description": "One or two lines: how you split the work."
+    },
+    "question": {
+      "type": "string",
+      "description": "For block: one clear question. Else empty."
+    },
+    "title": {
+      "type": "string",
+      "description": "A short title for the whole job."
+    },
+    "check": {
+      "type": "string",
+      "description": "A command that must pass after each code change (for example npm run typecheck), or empty."
+    },
     "cards": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "title", "body", "mode", "agent", "files", "after"],
+        "required": [
+          "id",
+          "title",
+          "body",
+          "mode",
+          "agent",
+          "tier",
+          "files",
+          "after"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "title": { "type": "string" },
-          "body": { "type": "string" },
-          "mode": { "type": "string", "enum": ["read", "write"] },
-          "agent": { "type": "string", "enum": ["auto", "codex", "gemini"] },
-          "files": { "type": "array", "items": { "type": "string" } },
-          "after": { "type": "array", "items": { "type": "string" } }
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "agent": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "codex",
+              "gemini"
+            ]
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "light",
+              "standard",
+              "heavy"
+            ]
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       }
     }

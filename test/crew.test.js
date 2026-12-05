@@ -241,6 +241,22 @@ test('a bad plan is sent back to the planner', async () => {
   assert.match(run.cards[0].error, /plan had no cards/);
 });
 
+test('tiers: each card runs with the model and effort of its tier', async () => {
+  const repo = makeRepo();
+  const crew = makeCrew({ agents: { gemini: { tiers: { light: { model: 'small-one' } } } } });
+  const run = await crew.post({ cwd: repo, cards: [
+    { id: 'a', title: 'a', body: 'Look.', mode: 'read', agent: 'gemini', tier: 'light' },
+    { id: 'b', title: 'b', body: 'Look.', mode: 'read', agent: 'codex', tier: 'heavy' },
+    { id: 'c', title: 'c', body: 'Look.', mode: 'read', agent: 'codex', tier: 'huge' },
+  ] });
+  await settle(crew, run);
+  assert.deepEqual(run.cards.map((c) => c.tier), ['light', 'heavy', 'standard']);
+  assert.equal(run.cards[0].model, 'small-one');
+  assert.equal(run.cards[1].model, 'default model · high');
+  assert.equal(run.cards[2].model, 'default model · medium');
+  assert.match(crew.cardLine(run, run.cards[0]), /\[Gemini, read, light\]/);
+});
+
 test('post validates cards', async () => {
   const repo = makeRepo();
   const crew = makeCrew();

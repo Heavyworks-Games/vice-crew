@@ -195,7 +195,7 @@ function cardNodeContent(c) {
   const live = ACTIVE.has(st) && c.live && c.live.last ? c.live.last : st === 'blocked' ? c.question : st === 'failed' ? String(c.error || '').split('\n')[0] : c.result && c.result.summary ? c.result.summary.split('\n')[0] : '';
   const time = ACTIVE.has(st) ? h('span', { class: 'elapsed', 'data-start': c.startedAt, 'data-base': c.effort.ms }, fmtMs(c.effort.ms + (Date.now() - c.startedAt))) : c.effort.ms ? h('span', {}, fmtMs(c.effort.ms)) : null;
   return [
-    h('div', { class: 'hd' }, h('span', { class: 'tag' }, a.name), h('span', { class: 'mode' }, c.kind === 'plan' ? '◆ plan' : c.mode === 'write' ? '✎ write' : '◉ read'), c.attempt > 1 ? h('span', { class: 'mode' }, `×${c.attempt}`) : null, h('span', { class: `st ${st}` }, icon)),
+    h('div', { class: 'hd' }, h('span', { class: 'tag' }, a.name), h('span', { class: 'mode' }, c.kind === 'plan' ? '◆ plan' : c.mode === 'write' ? '✎ write' : '◉ read'), c.tier && c.tier !== 'standard' ? h('span', { class: `mode tier-${c.tier}`, title: c.model || '' }, c.tier) : null, c.attempt > 1 ? h('span', { class: 'mode' }, `×${c.attempt}`) : null, h('span', { class: `st ${st}` }, icon)),
     h('div', { class: 'title' }, c.title),
     live ? h('div', { class: 'last' }, live) : null,
     ACTIVE.has(st) && c.live && c.live.at ? h('div', { class: 'pulse' }, h('span', { class: 'dot' }), `${c.live.tools || 0} steps · last `, h('span', { 'data-ago': c.live.at }, agoShort(c.live.at))) : null,
@@ -566,6 +566,7 @@ function cardOverview(v, c) {
     );
   if (c.check) out.push(sec(`Check · ${c.check.ok ? 'passed' : 'failed'} · ${fmtMs(c.check.ms)}`, h('div', { class: `box mono ${c.check.ok ? '' : 'err'}` }, c.check.output.slice(-2500) || '(no output)')));
   if (ACTIVE.has(c.status) && c.live && c.live.last) out.push(sec(c.live.at ? h('span', {}, `Now · ${c.live.tools || 0} steps · last `, h('span', { 'data-ago': c.live.at }, agoShort(c.live.at))) : 'Now', h('div', { class: 'box mono' }, c.live.last)));
+  if (c.model) out.push(sec('Model', h('div', { class: 'hint' }, `${c.tier || 'standard'} tier · ${c.model}`)));
   out.push(sec('Task', h('div', { class: 'box' }, c.body)));
   if (c.files && c.files.length) out.push(sec('May change', h('div', { class: 'files' }, ...c.files.map((f) => h('div', {}, f)))));
   if (c.notes && c.notes.length) out.push(sec('Notes for later attempts', ...c.notes.map((n) => h('div', { class: 'box', style: 'margin-bottom:5px' }, n))));
@@ -726,6 +727,37 @@ function newRunDialog(cwd) {
   setTimeout(() => ask.focus(), 30);
 }
 
+const TIER_INFO = {
+  light: ['Light', 'search, listing, short summaries, mechanical edits'],
+  standard: ['Standard', 'normal coding and reading (the default)'],
+  heavy: ['Heavy', 'tricky design, subtle bugs, careful review'],
+};
+
+/** Per tier: a model (from the CLI's list, or typed) and, for Codex, a reasoning effort. */
+function tierPickers(a, c) {
+  const rows = {};
+  const listId = `models-${a.id}`;
+  const datalist = h('datalist', { id: listId });
+  const el = h('div', { class: 'tiers' }, h('div', { class: 'tiers-h' }, h('span', {}, 'Tier'), h('span', {}, 'Model'), a.id === 'codex' ? h('span', {}, 'Effort') : h('span', {})), datalist);
+  for (const t of Object.keys(TIER_INFO)) {
+    const cur = (c.tiers || {})[t] || {};
+    const model = h('input', { type: 'text', value: cur.model || '', placeholder: 'CLI default', list: listId });
+    const effort = h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh'].map((e) => h('option', { value: e }, e || 'default')));
+    effort.value = cur.effort || '';
+    rows[t] = { model, effort };
+    el.append(
+      h('div', { class: 'tier-row' }, h('span', { class: 'tier-name', title: TIER_INFO[t][1] }, TIER_INFO[t][0], h('small', {}, TIER_INFO[t][1])), model, a.id === 'codex' ? effort : h('span', {})),
+    );
+  }
+  api('models')
+    .then((all) => put(datalist, ...(all[a.id] || []).map((m) => h('option', { value: m.id }, m.note ? `${m.label} — ${m.note}` : m.label))))
+    .catch(() => {});
+  return {
+    el,
+    value: () => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, { model: r.model.value.trim(), effort: a.id === 'codex' ? r.effort.value : '' }])),
+  };
+}
+
 async function settingsDialog() {
   const s = S.settings;
   const found = h('span', { class: 'hint' }, 'checking…');
@@ -735,13 +767,11 @@ async function settingsDialog() {
     const f = {
       enabled: h('input', { type: 'checkbox', checked: c.enabled }),
       bin: h('input', { type: 'text', value: c.bin || '', placeholder: a.id === 'gemini' ? 'agy (Antigravity CLI)' : 'codex' }),
-      model: h('input', { type: 'text', value: c.model || '', placeholder: 'default' }),
-      effort: h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh'].map((e) => h('option', { value: e }, e || 'default'))),
+      tiers: tierPickers(a, c),
       parallel: h('input', { type: 'number', min: 1, max: 8, value: c.parallel || 2 }),
       permission: h('select', {}, h('option', { value: 'sandbox' }, 'Sandboxed (recommended)'), h('option', { value: 'full' }, 'Full access, no prompts')),
       network: a.id === 'codex' ? h('input', { type: 'checkbox', checked: c.network }) : null,
     };
-    f.effort.value = c.effort || '';
     f.permission.value = c.permission || 'sandbox';
     det[a.id] = h('span', { class: 'hint' }, '');
     return {
@@ -751,7 +781,8 @@ async function settingsDialog() {
         'div',
         { class: 'agentset' },
         h('div', { class: 'hd' }, h('i', { class: 'dot', style: `background:${a.color}` }), h('b', {}, a.name), det[a.id], h('span', { class: 'grow' }), h('label', { class: 'toggle' }, f.enabled, 'Use')),
-        h('div', { class: 'cols3' }, h('div', { class: 'field' }, h('label', {}, 'CLI path'), f.bin), h('div', { class: 'field' }, h('label', {}, 'Model'), f.model), h('div', { class: 'field' }, h('label', {}, 'Reasoning effort'), f.effort)),
+        h('div', { class: 'cols3' }, h('div', { class: 'field', style: 'grid-column: span 3' }, h('label', {}, 'CLI path'), f.bin)),
+        f.tiers.el,
         h('div', { class: 'cols3' }, h('div', { class: 'field' }, h('label', {}, 'At the same time'), f.parallel), h('div', { class: 'field', style: 'grid-column: span 2' }, h('label', {}, 'Permissions'), f.permission)),
         f.network ? h('label', { class: 'toggle' }, f.network, 'Network in the sandbox (npm install, web)') : null,
       ),
@@ -787,7 +818,7 @@ async function settingsDialog() {
           class: 'btn primary',
           onclick: async () => {
             const agents = {};
-            for (const b of boxes) agents[b.id] = { enabled: b.f.enabled.checked, bin: b.f.bin.value.trim(), model: b.f.model.value.trim(), effort: b.f.effort.value, parallel: Math.max(1, Math.min(8, Number(b.f.parallel.value) || 2)), permission: b.f.permission.value, ...(b.f.network ? { network: b.f.network.checked } : {}) };
+            for (const b of boxes) agents[b.id] = { enabled: b.f.enabled.checked, bin: b.f.bin.value.trim(), tiers: b.f.tiers.value(), parallel: Math.max(1, Math.min(8, Number(b.f.parallel.value) || 2)), permission: b.f.permission.value, ...(b.f.network ? { network: b.f.network.checked } : {}) };
             S.settings = await api('saveSettings', {
               agents,
               timeoutMin: Math.max(1, Number(timeout.value) || 30),

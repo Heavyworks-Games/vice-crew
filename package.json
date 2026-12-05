@@ -1,6 +1,6 @@
 {
   "name": "vice-crew",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "description": "Crew module for Vice: Claude delegates work to Codex and Gemini helpers, shown as a live node graph.",
   "author": "HeavyWorks Games",

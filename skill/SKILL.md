@@ -30,6 +30,14 @@ gave none, say in one line that you are ready and they can ask for anything).
 - `codex` (default for write cards): good at implementing a precise spec, and at code review.
 - `auto` picks these defaults.
 
+## Pick the tier (model size)
+
+Every card has a `tier`; the user maps each tier to a model in Crew's settings.
+- `light`: searching, listing, short summaries, mechanical edits (renames, comments, boilerplate).
+- `standard` (default): normal coding and reading.
+- `heavy`: only tricky design, subtle bugs or a careful review.
+Use the lightest tier that can do the card well; the user's quotas are not unlimited either.
+
 ## Write good cards
 
 The helper sees only the card and the folder. Not this conversation, not CLAUDE.md context you

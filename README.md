@@ -30,7 +30,8 @@ Claude ◀──crew_wait── short results ◀── merge + check ◀──�
 
 | Tool | What it does |
 | --- | --- |
-| `crew_post` | Start a run: `{ title, cwd?, check?, cards: [{ id, title, body, mode: read\|write, agent?: auto\|codex\|gemini, files?, after? }] }` |
+| `crew_open` | Move the calling chat into its own workspace with the Crew pane beside it (`/crew`) |
+| `crew_post` | Start a run: `{ title, cwd?, check?, cards: [{ id, title, body, mode: read\|write, agent?: auto\|codex\|gemini, tier?: light\|standard\|heavy, files?, after? }] }` |
 | `crew_wait` | New results since the last call (waits up to 100 s), each card once, with its summary and diff size |
 | `crew_show` | One card's `result`, `diff` or `log` |
 | `crew_decide` | `answer` a blocked card, `retry` with a note (a merged card is reverted first), `cancel` |
@@ -40,6 +41,12 @@ The optional **/crew skill** (Settings → *Install /crew skill*) teaches Claude
 off and how to write good cards. It is loaded only when used.
 
 ## Helpers
+
+Each card has a **tier** the lead picks — `light` (search, listing, mechanical edits), `standard`
+(default) or `heavy` (tricky design, subtle bugs, review). In Settings every helper maps each tier to
+a model (picked from `agy models` / Codex's model list) and, for Codex, a reasoning effort.
+Defaults: Codex low / medium / high effort on your default model; Gemini `gemini-4-neon-low` /
+`-medium` / `-high`. Any model agy offers works, Claude Sonnet / Opus through Antigravity included.
 
 | | Command | Sandboxed (default) | Full access |
 | --- | --- | --- | --- |

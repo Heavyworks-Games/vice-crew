@@ -81,6 +81,7 @@ const CARD_SCHEMA = {
     body: { type: 'string', description: 'Everything the helper needs: goal, context, exact steps, what done means. The helper sees nothing else.' },
     mode: { type: 'string', enum: ['read', 'write'], description: 'read: research / review, no changes. write: code changes (merged by Crew).' },
     agent: { type: 'string', enum: ['auto', 'codex', 'gemini'], description: 'auto (default): gemini for read, codex for write.' },
+    tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Model size (default standard). light: search, listing, short summaries, mechanical edits. heavy: only tricky design, subtle bugs, careful review.' },
     files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
     after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
   },
@@ -438,7 +439,35 @@ function probe(bin, args) {
   });
 }
 
+// Models each CLI offers, for the tier pickers in Settings (cached 10 minutes).
+let modelCache = null;
+async function listModels() {
+  if (modelCache && Date.now() - modelCache.t < 600000) return modelCache.list;
+  const s = settings();
+  const list = { codex: [], gemini: [] };
+  try {
+    const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const j = JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'));
+    for (const m of j.models || []) {
+      if (m.visibility === 'hide' || !m.slug) continue;
+      list.codex.push({ id: m.slug, label: m.display_name || m.slug, note: m.description || '', efforts: (m.supported_reasoning_levels || []).map((x) => x.effort) });
+    }
+  } catch {
+    /* no cache: the model box stays free text */
+  }
+  const out = await new Promise((resolve) =>
+    execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['models'], { windowsHide: true, timeout: 30000 }, (err, stdout) => resolve(err ? '' : String(stdout))),
+  );
+  for (const line of out.split(/\r?\n/)) {
+    const m = line.match(/^([\w.-]+)\t(.+)$/);
+    if (m) list.gemini.push({ id: m[1], label: m[2].trim(), note: '' });
+  }
+  modelCache = { t: Date.now(), list };
+  return list;
+}
+
 const api = {
+  models: listModels,
   async state() {
     const runs = [...crew.runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => crew.summary(r));
     // a launch from the New menu that the tab has not shown yet (it was opening)
