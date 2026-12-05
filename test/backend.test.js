@@ -20,7 +20,8 @@ fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
 git('add', '-A');
 git('commit', '-qm', 'init');
 
-const storage = {};
+const storage = { skillRemoved: true }; // never write the real ~/.claude in tests
+const beside = [];
 const sent = [];
 const cards = [];
 const vice = {
@@ -34,6 +35,7 @@ const vice = {
   modules: { isAvailable: () => false, call: async () => {} },
   sessions: { get: async (id) => (id === 'tab-1' ? { id, cwd: repo, tool: 'claude' } : null) },
   activity: { show: async (c) => cards.push(['show', c]), update: async (id, c) => cards.push(['update', c]), close: async (id) => cards.push(['close', id]) },
+  workspace: { openBeside: async (id) => beside.push(id) },
   notify: async () => {},
   on: () => {},
 };
@@ -69,9 +71,15 @@ crew.agents = { codex: fake('codex'), gemini: fake('gemini') };
 const meta = { agent: 'claude', sessionId: 'tab-1', callId: 'x' };
 
 test('tools are declared compactly', () => {
-  assert.deepEqual(TOOLS.map((t) => t.name), ['post', 'wait', 'show', 'decide', 'finish']);
+  assert.deepEqual(TOOLS.map((t) => t.name), ['open', 'post', 'wait', 'show', 'decide', 'finish']);
   const size = JSON.stringify(TOOLS).length;
   assert.ok(size < 6000, `tool specs cost ~${Math.round(size / 4)} tokens`);
+});
+
+test('open puts the crew pane next to the calling chat', async () => {
+  assert.match(await tools.open({}, meta), /next to this chat/);
+  assert.deepEqual(beside, ['tab-1']);
+  assert.match(await tools.open({}, {}), /not a Vice session/);
 });
 
 test('post → wait → show → finish, from the lead session folder', async () => {

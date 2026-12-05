@@ -10,7 +10,11 @@ in its own git worktree. Crew commits, merges and runs the check itself. You spe
 planning, short results and decisions. The user watches the run as a graph in the Crew tab.
 
 Tools (Vice Agent Tools; load them with ToolSearch "crew_" if they are deferred):
-`crew_post`, `crew_wait`, `crew_show`, `crew_decide`, `crew_finish`.
+`crew_open`, `crew_post`, `crew_wait`, `crew_show`, `crew_decide`, `crew_finish`.
+
+**First, when the user typed /crew: call `crew_open` once.** It moves this chat into its own Vice
+workspace with the live crew graph next to it. Then carry on with the user's request (if they
+gave none, say in one line that you are ready and they can ask for anything).
 
 ## When to delegate
 

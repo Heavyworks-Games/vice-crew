@@ -89,6 +89,12 @@ const CARD_SCHEMA = {
 
 const TOOLS = [
   {
+    name: 'open',
+    description:
+      'Open the Crew pane next to this chat: the chat moves into its own Vice workspace with the live crew graph on its right. Call it once when the user runs /crew or asks to see the crew.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'post',
     description:
       'Delegate work to helper agents (Codex, Gemini) that run in the background on their own subscriptions, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review. Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
@@ -153,6 +159,15 @@ function cardDiff(run, card) {
 }
 
 const tools = {
+  async open(_args, meta) {
+    if (!meta.sessionId) return 'This chat is not a Vice session; open the Crew tab from the Vice sidebar instead.';
+    if (!vice.workspace || typeof vice.workspace.openBeside !== 'function') {
+      await vice.ui.open().catch(() => {});
+      return 'Opened the Crew tab (update Vice to get it next to this chat).';
+    }
+    await vice.workspace.openBeside(meta.sessionId);
+    return 'The Crew pane is open next to this chat; your runs show up there live.';
+  },
   async post(args, meta) {
     const cwd = args.cwd || (await sessionCwd(meta));
     if (!cwd) throw new Error('Give cwd: the absolute project folder.');
@@ -379,9 +394,9 @@ async function removeSkill() {
   }
   return skillState();
 }
-// keep an installed skill up to date with the module
+// On by default (so /crew works in any chat), kept up to date; not again once the user removed it.
 skillState()
-  .then((s) => s.installed && installSkill())
+  .then((s) => (s.installed || !vice.storage.get('skillRemoved', false)) && installSkill())
   .catch(() => {});
 if (typeof vice.on === 'function') vice.on('uninstall', () => removeSkill());
 
@@ -389,7 +404,15 @@ if (typeof vice.on === 'function') vice.on('uninstall', () => removeSkill());
 
 let pendingLaunch = null;
 if (typeof vice.on === 'function') {
-  vice.on('launch', ({ cwd } = {}) => {
+  vice.on('launch', ({ cwd, sessionId } = {}) => {
+    // A companion launch (Claude on the left, our tab on the right): make sure Claude has the
+    // /crew skill. The tab knows its session from its URL, so nothing else to do.
+    if (sessionId) {
+      skillState()
+        .then((s) => !s.installed && installSkill())
+        .catch(() => {});
+      return;
+    }
     pendingLaunch = { cwd: cwd || '', t: Date.now() };
     send('launch', pendingLaunch);
   });
@@ -442,7 +465,9 @@ const api = {
   },
   remove: (run) => crew.remove(run),
   async post(spec) {
-    const run = await crew.post({ ...spec, lead: { agent: 'user' } });
+    const { session, ...rest } = spec || {};
+    // from a Crew pane next to a chat: the run belongs to that chat's pane
+    const run = await crew.post({ ...rest, lead: { agent: 'user', sessionId: typeof session === 'string' ? session : '' } });
     return run.id;
   },
   async pickFolder() {
@@ -481,8 +506,14 @@ const api = {
     await vice.terminal.open({ tool: 'shell', cwd });
     return true;
   },
-  installSkill,
-  removeSkill,
+  installSkill() {
+    vice.storage.set('skillRemoved', false);
+    return installSkill();
+  },
+  removeSkill() {
+    vice.storage.set('skillRemoved', true);
+    return removeSkill();
+  },
 };
 
 if (ipcMain && typeof ipcMain.handle === 'function') {

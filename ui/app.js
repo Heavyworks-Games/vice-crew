@@ -58,6 +58,13 @@ const S = {
   diffFor: null,
 };
 
+// Companion mode: opened from Vice's New menu next to a Claude chat (?session=…&cwd=…): this
+// tab shows only the runs that chat posted.
+const QS = new URLSearchParams(location.search);
+const LEAD = QS.get('session') || '';
+const LEAD_CWD = QS.get('cwd') || '';
+const mine = (r) => !LEAD || r.lead === LEAD;
+
 const AGENT = (id) => S.agents.find((a) => a.id === id) || { id, name: id, color: '#888' };
 const ACTIVE = new Set(['running', 'merging', 'checking']);
 const TERMINAL = new Set(['done', 'failed', 'cancelled']);
@@ -73,8 +80,8 @@ function runDot(r) {
 
 async function refresh() {
   const st = await api('state');
-  if (st.launch) setTimeout(() => newRunDialog(st.launch.cwd), 50);
-  Object.assign(S, { runs: st.runs, settings: st.settings, usage: st.usage, agents: st.agents, features: st.features, skill: st.skill });
+  if (st.launch && !LEAD) setTimeout(() => newRunDialog(st.launch.cwd), 50);
+  Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, agents: st.agents, features: st.features, skill: st.skill });
   if (S.sel && !S.runs.some((r) => r.id === S.sel)) S.sel = null;
   if (!S.sel && S.runs.length) S.sel = S.runs[0].id;
   S.view = S.sel ? await api('run', S.sel) : null;
@@ -658,7 +665,7 @@ function finishDialog(v) {
 // A planner helper splits the request into cards; nothing else to fill in.
 const LAST_FOLDER = 'crew.lastFolder';
 function newRunDialog(cwd) {
-  let folder = cwd || localStorage.getItem(LAST_FOLDER) || (S.view && S.view.cwd) || '';
+  let folder = cwd || LEAD_CWD || localStorage.getItem(LAST_FOLDER) || (S.view && S.view.cwd) || '';
   const folderLabel = h('span', { class: 'folder-path', title: folder }, folder || 'No folder chosen');
   const setFolder = (f) => {
     folder = f || '';
@@ -675,7 +682,7 @@ function newRunDialog(cwd) {
     if (!folder) return alertBox('Choose a folder first.');
     start.disabled = true;
     try {
-      const id = await api('post', { cwd: folder, plan: text, check: check.value.trim() });
+      const id = await api('post', { cwd: folder, plan: text, check: check.value.trim(), session: LEAD });
       localStorage.setItem(LAST_FOLDER, folder);
       closeModal();
       await refresh();
@@ -800,6 +807,7 @@ function renderEmpty() {
   const box = $('empty');
   if (S.runs.length) return (box.hidden = true);
   box.hidden = false;
+  if (LEAD) return renderCompanionEmpty(box);
   const hero = svg('svg', { class: 'hero', width: 300, height: 120, viewBox: '0 0 300 120' });
   const e1 = svg('path', { class: 'e', d: 'M70,60 C120,60 130,25 200,25', stroke: '#10a37f' });
   const e2 = svg('path', { class: 'e', d: 'M70,60 C120,60 130,95 200,95', stroke: '#4c8df6' });
@@ -823,6 +831,29 @@ function renderEmpty() {
   );
 }
 
+function renderCompanionEmpty(box) {
+  const hero = svg('svg', { class: 'hero', width: 300, height: 120, viewBox: '0 0 300 120' });
+  hero.append(
+    svg('path', { class: 'e', d: 'M70,60 C120,60 130,25 200,25', stroke: '#10a37f' }),
+    svg('path', { class: 'e', d: 'M70,60 C120,60 130,95 200,95', stroke: '#4c8df6' }),
+    svg('circle', { cx: 50, cy: 60, r: 22, fill: '#d97757' }),
+    svg('circle', { cx: 220, cy: 25, r: 17, fill: '#10a37f' }),
+    svg('circle', { cx: 220, cy: 95, r: 17, fill: '#4c8df6' }),
+  );
+  put(
+    box,
+    h(
+      'div',
+      { class: 'inner' },
+      hero,
+      h('h1', {}, '← Talk to Claude'),
+      h('p', {}, 'Ask for anything in the chat on the left, as usual. When the work is big, Claude hands it to Codex and Gemini — on your other subscriptions — and the crew shows up here live.'),
+      h('p', { class: 'hint' }, LEAD_CWD),
+      S.features.agentTools ? null : h('p', { class: 'warnline' }, 'Install the Agent Tools module so Claude can reach the crew.'),
+    ),
+  );
+}
+
 // ================================================================ live events
 
 window.vice.on('run', async (msg) => {
@@ -831,11 +862,13 @@ window.vice.on('run', async (msg) => {
     if (S.sel === msg.id) return refresh();
     return renderRuns();
   }
+  if (!mine(msg.summary)) return;
   const i = S.runs.findIndex((r) => r.id === msg.id);
   if (i >= 0) S.runs[i] = msg.summary;
   else {
     S.runs.unshift(msg.summary);
-    if (!S.sel || (S.view && S.view.status === 'finished')) return select(msg.id);
+    // the companion follows its chat's newest run
+    if (LEAD || !S.sel || (S.view && S.view.status === 'finished')) return select(msg.id);
   }
   renderRuns();
   renderEmpty();
@@ -850,6 +883,7 @@ window.vice.on('run', async (msg) => {
   }
 });
 window.vice.on('launch', ({ cwd }) => {
+  if (LEAD) return;
   api('launchSeen').catch(() => {});
   newRunDialog(cwd);
 });
