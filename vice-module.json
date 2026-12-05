@@ -1,7 +1,7 @@
 {
   "id": "crew",
   "name": "Crew",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Let Claude hand work to Codex and Gemini as background helpers on your other subscriptions: each in its own git worktree, merged and checked automatically, shown as a live node graph.",
   "author": "HeavyWorks Games",
   "icon": "icon.svg",

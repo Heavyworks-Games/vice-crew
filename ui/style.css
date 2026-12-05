@@ -523,7 +523,9 @@ main {
 
 /* ---------------------------------------------------------------- inspector */
 .inspector {
-  width: 400px;
+  /* follows the pane: narrow panes get a narrow panel; dragging its edge sets a width */
+  width: clamp(250px, 34%, 380px);
+  max-width: 65%;
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: var(--panel);
@@ -531,8 +533,27 @@ main {
   flex-direction: column;
   min-height: 0;
 }
-.inspector.hidden {
+.inspector.hidden,
+.inspector.collapsed {
   display: none;
+}
+.ins-resizer {
+  width: 7px;
+  margin-right: -7px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 4;
+  cursor: col-resize;
+}
+.ins-resizer:hover,
+.ins-resizer.drag {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.ins-resizer.off {
+  display: none;
+}
+#ins-toggle.on {
+  color: var(--accent);
 }
 .ins-hd {
   padding: 14px 16px 10px;

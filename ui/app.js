@@ -405,6 +405,61 @@ function zoomAt(mx, my, factor) {
   window.addEventListener('resize', () => !S.moved && fit());
 })();
 
+// ================================================================ side panel: width and hide
+const INS_W = 'crew.panelWidth';
+const INS_OFF = 'crew.panelHidden';
+function syncPanel() {
+  const box = $('inspector');
+  const off = localStorage.getItem(INS_OFF) === '1';
+  box.classList.toggle('collapsed', off);
+  $('ins-resizer').classList.toggle('off', off || box.classList.contains('hidden'));
+  const t = $('ins-toggle');
+  t.classList.toggle('on', !off);
+  t.title = off ? 'Show the side panel' : 'Hide the side panel';
+  if (!S.moved) requestAnimationFrame(() => fit());
+}
+function setPanelHidden(off) {
+  if (off) localStorage.setItem(INS_OFF, '1');
+  else localStorage.removeItem(INS_OFF);
+  syncPanel();
+}
+(function panelControls() {
+  const box = $('inspector');
+  const saved = Number(localStorage.getItem(INS_W));
+  if (saved >= 220) box.style.width = `${saved}px`;
+  $('ins-toggle').onclick = () => setPanelHidden(localStorage.getItem(INS_OFF) !== '1');
+  const bar = $('ins-resizer');
+  bar.addEventListener('dblclick', () => {
+    box.style.width = '';
+    localStorage.removeItem(INS_W);
+    if (!S.moved) fit();
+  });
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('drag');
+    const main = box.parentElement.getBoundingClientRect();
+    const move = (ev) => {
+      const w = Math.round(Math.max(220, Math.min(main.width * 0.65, main.right - ev.clientX)));
+      box.style.width = `${w}px`;
+    };
+    const up = () => {
+      bar.classList.remove('drag');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+      const w = parseInt(box.style.width, 10);
+      if (w) localStorage.setItem(INS_W, String(w));
+      if (!S.moved) fit();
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
+  syncPanel();
+})();
+
 // live timers on running nodes
 function agoShort(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -439,6 +494,7 @@ function renderTicker() {
 // ================================================================ inspector
 
 function selectNode(id) {
+  if (localStorage.getItem(INS_OFF) === '1') setPanelHidden(false);
   S.node = id;
   S.tab = 'overview';
   S.diffFor = null;
@@ -456,9 +512,11 @@ function renderInspector(force = true) {
   const v = S.view;
   if (!v) {
     box.classList.add('hidden');
+    $('ins-resizer').classList.add('off');
     return;
   }
   box.classList.remove('hidden');
+  $('ins-resizer').classList.toggle('off', box.classList.contains('collapsed'));
   if (!force && typing()) return;
   const card = S.node && S.node !== 'lead' && S.node !== 'int' ? v.cards.find((c) => c.id === S.node) : null;
   if (card) return renderCardInspector(box, v, card);
