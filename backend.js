@@ -157,7 +157,17 @@ const TOOLS = [
       properties: {
         title: { type: 'string' },
         cwd: { type: 'string', description: 'Absolute project folder (default: your working folder).' },
-        check: { type: 'string', description: 'Command that must pass after each merge, e.g. "npm run typecheck".' },
+        check: {
+          type: 'string',
+          description:
+            'Command that must pass after each merge, e.g. "npm run typecheck". Crew runs it once on the untouched code first: if it fails there, the run stops and you get its output (no card is blamed).',
+        },
+        include: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Big repositories only (over 300 MB or 20,000 files): their worktrees leave out heavy assets (images, models, audio, video, archives, binaries, Unity scenes/prefabs/.asset files) and other non-text files over 2 MB. List repo-relative paths or globs (e.g. "Assets/Data", "*.bytes") that the check or the cards need from those. The result of this call says what is left out.',
+        },
         cards: { type: 'array', items: CARD_SCHEMA, minItems: 1 },
       },
       required: ['cards'],
@@ -231,7 +241,8 @@ const tools = {
     showCard(run);
     const lines = [`Posted run ${run.id} "${run.title}" with ${run.cards.length} card(s):`];
     for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
-    if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\`` : ''}.`);
+    if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\` (first once on the untouched code)` : ''}.`);
+    if (run.big && run.sparseNote) lines.push(`${run.sparseNote}${run.include && run.include.length ? ` Also checked out (include): ${args.include.join(', ')}.` : ' Pass include: [paths] if the check or a card needs left-out files.'}`);
     const ql = quotaLine();
     if (ql) lines.push(ql);
     lines.push(waitHint(run, meta.agent));
@@ -244,6 +255,7 @@ const tools = {
     if (crew.isSettled(run)) {
       const merged = run.cards.filter((c) => c.status === 'done' && c.merge).length;
       const next = [];
+      if (run.baseline && run.baseline.ok === false) next.push('the check fails on the untouched code: fix the check or the project (or pass include for left-out files) and post a new run');
       if (run.cards.some((c) => c.status === 'blocked')) next.push('answer the blocked card(s) with crew_decide');
       if (run.cards.some((c) => c.status === 'failed')) next.push('retry or cancel the failed card(s)');
       if (run.status === 'running') next.push(merged ? `crew_finish (apply: true merges ${merged} card(s) into ${run.baseBranch})` : 'crew_finish');

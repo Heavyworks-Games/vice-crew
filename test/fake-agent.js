@@ -6,6 +6,7 @@
 //   CRASH                 exit 3 without a result
 //   CRASH-ONCE <file>     crash if <file> does not exist yet in the folder, else carry on
 //   SLEEP <ms>
+//   READ <file>           put the file's text (or "not present in this checkout") in the summary
 // It prints JSON lines: {"log": "..."} and finally {"final": {...}}.
 
 let input = '';
@@ -17,9 +18,15 @@ process.stdin.on('end', async () => {
   const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   const done = [];
   for (const line of input.split('\n')) {
-    const m = line.match(/^(QUOTA-ONCE|PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP)\b ?(.*)$/);
+    const m = line.match(/^(QUOTA-ONCE|PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP|READ)\b ?(.*)$/);
     if (!m) continue;
     const [, cmd, rest] = m;
+    if (cmd === 'READ') {
+      // report a file's text, or that the checkout lacks it
+      const f = path.join(process.cwd(), rest);
+      done.push(fs.existsSync(f) ? `read ${rest}: ${fs.readFileSync(f, 'utf8').trim()}` : `not present in this checkout: ${rest}`);
+      continue;
+    }
     if (cmd === 'QUOTA-ONCE') {
       // the first helper to run this hits its plan limit (a marker file says it happened)
       if (!fs.existsSync(rest)) {

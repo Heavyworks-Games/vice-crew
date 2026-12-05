@@ -1,13 +1,13 @@
 {
   "name": "vice-crew",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "private": true,
   "description": "Crew module for Vice: Claude delegates work to Codex and Gemini helpers, shown as a live node graph.",
   "author": "HeavyWorks Games",
   "license": "MIT",
   "main": "backend.js",
   "scripts": {
-    "test": "node --test --test-timeout=90000 test/agents.test.js test/crew.test.js test/backend.test.js"
+    "test": "node --test --test-timeout=90000 test/agents.test.js test/crew.test.js test/backend.test.js test/sparse.test.js"
   },
   "engines": {
     "node": ">=20"

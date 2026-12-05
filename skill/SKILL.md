@@ -49,7 +49,14 @@ learned.
   must not change the same files. Put shared work (types, interfaces) in a first card and make the
   others come `after` it.
 - Give a `check` for the run (for example `npm run typecheck`) when the project has one. Crew runs it
-  after each merge and sends a failing card back to its helper with the output, by itself.
+  after each merge and sends a failing card back to its helper with the output, by itself. It first
+  runs it once on the untouched code: if it fails there, the run stops and you get the output
+  ("the check fails before any change"); fix that before you post again.
+- Big repositories (over 300 MB or 20,000 files, e.g. Unity projects) get partial worktrees: heavy
+  assets (images, models, audio, video, archives, binaries, Unity scenes/prefabs/.asset files) and
+  other non-text files over 2 MB are left out; everything else is there. The crew_post result says
+  what is left out. If the check or a card needs some of those files, pass `include` with
+  repo-relative paths or globs (for example `["Assets/Data", "*.bytes"]`).
 - Read cards: say what facts to return and in what form (file paths, line numbers, a list). The
   summary is all you get, so ask for it to be short.
 - Never put secrets in a card.
