@@ -80,6 +80,13 @@ test('open puts the crew pane next to the calling chat', async () => {
   assert.match(await tools.open({}, meta), /next to this chat/);
   assert.deepEqual(beside, ['tab-1']);
   assert.match(await tools.open({}, {}), /not a Vice session/);
+  const n = cards.length;
+  const out = await tools.post({ title: 'x', cards: [{ id: 'r', title: 'read', body: 'Look.', mode: 'read' }] }, meta);
+  assert.equal(cards.filter(([k]) => k === 'show').length, cards.slice(0, n).filter(([k]) => k === 'show').length, 'no progress card next to the pane');
+  const id = out.match(/Posted run (\w+)/)[1];
+  for (let i = 0; i < 30 && !/Nothing is running/.test(await tools.wait({ run: id, waitSeconds: 5 }, meta)); i++);
+  await tools.finish({ run: id }, meta);
+  api.paired('tab-1', false);
 });
 
 test('post → wait → show → finish, from the lead session folder', async () => {

@@ -913,4 +913,8 @@ window.vice.on('features', (f) => {
   renderEmpty();
 });
 
+if (LEAD) {
+  api('paired', LEAD, true).catch(() => {});
+  window.addEventListener('beforeunload', () => api('paired', LEAD, false).catch(() => {}));
+}
 refresh().catch((err) => alertBox(err));

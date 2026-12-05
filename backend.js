@@ -166,6 +166,7 @@ const tools = {
       return 'Opened the Crew tab (update Vice to get it next to this chat).';
     }
     await vice.workspace.openBeside(meta.sessionId);
+    setPaired(meta.sessionId, true);
     return 'The Crew pane is open next to this chat; your runs show up there live.';
   },
   async post(args, meta) {
@@ -277,8 +278,18 @@ function cardModel(run) {
   };
 }
 
+// Chats with a Crew pane right next to them: the graph is there, so no progress card on the chat.
+const paired = new Set();
+const besidePane = (run) => !!(run.lead && run.lead.sessionId && paired.has(run.lead.sessionId));
+function setPaired(sessionId, on) {
+  if (!sessionId) return;
+  if (!on) return void paired.delete(sessionId);
+  paired.add(sessionId);
+  if (activityOk()) for (const run of crew.runs.values()) if (run.lead.sessionId === sessionId) vice.activity.close(`run-${run.id}`).catch(() => {});
+}
+
 function showCard(run) {
-  if (!activityOk() || !settings().activityCards) return;
+  if (!activityOk() || !settings().activityCards || besidePane(run)) return;
   vice.activity.show(cardModel(run)).catch(() => {});
 }
 
@@ -289,7 +300,7 @@ function updateCard(runId) {
     setTimeout(() => {
       cardTimers.delete(runId);
       const run = crew.runs.get(runId);
-      if (!run || run.status === 'finished' || !settings().activityCards) return;
+      if (!run || run.status === 'finished' || !settings().activityCards || besidePane(run)) return;
       vice.activity.update(`run-${runId}`, cardModel(run)).catch(() => {});
     }, 700),
   );
@@ -408,6 +419,7 @@ if (typeof vice.on === 'function') {
     // A companion launch (Claude on the left, our tab on the right): make sure Claude has the
     // /crew skill. The tab knows its session from its URL, so nothing else to do.
     if (sessionId) {
+      setPaired(sessionId, true);
       skillState()
         .then((s) => !s.installed && installSkill())
         .catch(() => {});
@@ -435,6 +447,10 @@ const api = {
     return { runs, launch, settings: settings(), usage: crew.usage(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
   },
   /** The tab showed the launch it got live. */
+  paired(sessionId, on) {
+    setPaired(typeof sessionId === 'string' ? sessionId : '', !!on);
+    return true;
+  },
   launchSeen() {
     pendingLaunch = null;
     return true;
