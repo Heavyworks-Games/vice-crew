@@ -1,0 +1,62 @@
+# Crew for Vice
+
+A [Vice](https://github.com/Heavyworks-Games/vice) module that lets **Claude hand work to Codex and Gemini**
+as background helpers on your other subscriptions, so Claude spends its tokens on planning and
+decisions, not on the heavy lifting.
+
+```
+Claude (lead) ──crew_post──▶ Crew ──▶ Codex  (codex exec)   ─┐ each in its own git worktree
+                                  └─▶ Gemini (agy --print)  ─┤
+Claude ◀──crew_wait── short results ◀── merge + check ◀──────┘   crew/<run>/integration
+```
+
+- **Task cards.** Claude splits a job into self-contained cards (read or write) with an optional
+  order (`after`). Independent cards run in parallel.
+- **No tokens on git work.** Every write card works in its own worktree. Crew commits, merges into
+  the run's integration branch and runs your `check` command (e.g. `npm run typecheck`). A conflict
+  or a failed check is undone and the card runs again from the latest code, with the reason —
+  without Claude.
+- **Waiting costs no turns.** `crew_post` gives Claude a `wait.js` command to run in the background;
+  it is woken when a card finishes.
+- **A live node graph.** The Crew tab shows every run: lead → cards in waves → merge, coloured by
+  helper, with live status, logs, diffs, the exact prompt each helper got, retry / answer /
+  cancel, and helper token use. A progress card also shows on Claude's own pane.
+- **Your branch is never touched** until the run is finished with *apply* (you are asked first).
+
+## Tools (through [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools))
+
+| Tool | What it does |
+| --- | --- |
+| `crew_post` | Start a run: `{ title, cwd?, check?, cards: [{ id, title, body, mode: read\|write, agent?: auto\|codex\|gemini, files?, after? }] }` |
+| `crew_wait` | New results since the last call (waits up to 100 s), each card once, with its summary and diff size |
+| `crew_show` | One card's `result`, `diff` or `log` |
+| `crew_decide` | `answer` a blocked card, `retry` with a note (a merged card is reverted first), `cancel` |
+| `crew_finish` | Clean up; `apply: true` merges the integration branch into your current branch |
+
+The optional **/crew skill** (Settings → *Install /crew skill*) teaches Claude when delegating pays
+off and how to write good cards. It is loaded only when used.
+
+## Helpers
+
+| | Command | Sandboxed (default) | Full access |
+| --- | --- | --- | --- |
+| Codex | `codex exec --json` (your login, your model settings; MCP servers and hooks off) | `-s read-only` for read cards, `-s workspace-write` for write cards | `--dangerously-bypass-approvals-and-sandbox` |
+| Gemini | `agy --print --output-format stream-json` | `--sandbox` with commands allowed; read cards run in a throwaway snapshot of the folder (uncommitted changes included) | `--dangerously-skip-permissions` |
+
+The final answer of every helper is enforced as JSON (`codex --output-schema`, `agy --json-schema`):
+`{ action: submit | block, summary, question }`. Big ignored folders (`node_modules` by default)
+are shared into worktrees as junctions so checks run, and are never committed or deleted.
+
+Ideas from [imece](https://github.com/c1982/imece): self-contained cards in short sentences, a
+result contract instead of tools for helpers, a fresh process per card, waiting without turns,
+waves merged on an integration branch, effort reported per result.
+
+## Development
+
+`npm test` runs the engine end to end against a fake helper in temporary git repositories
+(parallel cards, merge, conflict retry, failed check rollback, block / answer, cancel, finish),
+the backend's tools with a mocked Vice API, and both adapters against captured CLI output.
+
+Load it in Vice with **Modules → Load unpacked** and pick this folder.
+
+MIT

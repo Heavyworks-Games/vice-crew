@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "summary", "question"],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["submit", "block"],
+      "description": "submit: the task is done. block: you cannot do it without an answer from the lead."
+    },
+    "summary": {
+      "type": "string",
+      "description": "For submit: what you did and found, short and exact. For block: empty."
+    },
+    "question": {
+      "type": "string",
+      "description": "For block: one clear question for the lead. For submit: empty."
+    }
+  }
+}

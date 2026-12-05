@@ -1,0 +1,474 @@
+'use strict';
+// Crew for Vice: the lead agent (Claude) hands task cards to helper agents (Codex, Gemini) that
+// run headless in the background, each in its own git worktree. Crew merges their work, runs the
+// check and reports back in a few lines, so the lead spends its tokens on decisions only.
+// The tab shows every run as a live node graph.
+
+const vice = require('vice');
+const { app, ipcMain, dialog, shell } = require('electron');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+const { Crew, mergeSettings, fmtMs, fmtTok } = require('./lib/crew');
+const { AGENTS } = require('./lib/agents');
+const G = require('./lib/git');
+
+const send = (ch, payload) => {
+  try {
+    vice.ui.send(ch, payload);
+  } catch {
+    /* no tab open */
+  }
+};
+const avail = (id) => {
+  try {
+    return !!(vice.modules && vice.modules.isAvailable(id));
+  } catch {
+    return false;
+  }
+};
+
+const settings = () => mergeSettings(vice.storage.get('settings', {}) || {});
+const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a) });
+try {
+  crew.load();
+} catch (err) {
+  vice.log('loading runs failed:', err.message);
+}
+const flush = () => crew.flush();
+if (app && typeof app.on === 'function') app.on('before-quit', flush);
+process.on('exit', flush);
+
+// ------------------------------------------------------------------ waiting without turns
+
+let nodeBin = null;
+execFile(process.platform === 'win32' ? 'where' : 'which', ['node'], { windowsHide: true }, (err, out) => {
+  if (!err && out.trim()) nodeBin = 'node';
+});
+
+function waitCommand(run) {
+  const script = path.join(vice.moduleDir || __dirname, 'bin', 'wait.js');
+  const dir = crew.runDir(run.id);
+  const args = `"${script.replace(/\\/g, '/')}" "${dir.replace(/\\/g, '/')}" ${run.seq || 0}`;
+  if (nodeBin) return `node ${args}`;
+  const exe = ((vice.agents && vice.agents.viceExecutable) || process.execPath).replace(/\\/g, '/');
+  return `ELECTRON_RUN_AS_NODE=1 "${exe}" ${args}`;
+}
+
+const waitHint = (run, agent) =>
+  agent === 'claude'
+    ? `To wait without spending turns, run this with Bash in the background (run_in_background), then call crew_wait when it ends:\n${waitCommand(run)}`
+    : `Call crew_wait again to keep waiting.`;
+
+// ------------------------------------------------------------------ agent tools
+
+async function sessionCwd(meta = {}) {
+  if (!meta.sessionId || !vice.sessions || typeof vice.sessions.get !== 'function') return '';
+  try {
+    const s = await vice.sessions.get(meta.sessionId);
+    return (s && s.cwd) || '';
+  } catch {
+    return '';
+  }
+}
+
+const CARD_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: 'Short id, unique in the run (used in after).' },
+    title: { type: 'string' },
+    body: { type: 'string', description: 'Everything the helper needs: goal, context, exact steps, what done means. The helper sees nothing else.' },
+    mode: { type: 'string', enum: ['read', 'write'], description: 'read: research / review, no changes. write: code changes (merged by Crew).' },
+    agent: { type: 'string', enum: ['auto', 'codex', 'gemini'], description: 'auto (default): gemini for read, codex for write.' },
+    files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
+    after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
+  },
+  required: ['id', 'title', 'body', 'mode'],
+};
+
+const TOOLS = [
+  {
+    name: 'post',
+    description:
+      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own subscriptions, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review. Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        cwd: { type: 'string', description: 'Absolute project folder (default: your working folder).' },
+        check: { type: 'string', description: 'Command that must pass after each merge, e.g. "npm run typecheck".' },
+        cards: { type: 'array', items: CARD_SCHEMA, minItems: 1 },
+      },
+      required: ['cards'],
+    },
+    timeoutMs: 120000,
+    openUi: true,
+  },
+  {
+    name: 'wait',
+    description:
+      'Wait (up to waitSeconds, max 100) for results of a Crew run. Returns each card that finished, failed or asked a question since the last call, with its summary, once. Check each result; use crew_show for a diff only when needed.',
+    inputSchema: {
+      type: 'object',
+      properties: { run: { type: 'string' }, waitSeconds: { type: 'number' }, all: { type: 'boolean', description: 'Show every card again.' } },
+      required: ['run'],
+    },
+    timeoutMs: 115000,
+    openUi: true,
+  },
+  {
+    name: 'show',
+    description: "Details of one card: what = 'result' (summary, files, check output), 'diff' (its merged change) or 'log' (the helper's last steps).",
+    inputSchema: {
+      type: 'object',
+      properties: { run: { type: 'string' }, card: { type: 'string' }, what: { type: 'string', enum: ['result', 'diff', 'log'] } },
+      required: ['run', 'card'],
+    },
+  },
+  {
+    name: 'decide',
+    description:
+      "Act on a card: 'answer' a blocked card's question (note = the answer), 'retry' it with a note saying what to change (a merged card's merge is undone first), or 'cancel' it.",
+    inputSchema: {
+      type: 'object',
+      properties: { run: { type: 'string' }, card: { type: 'string' }, action: { type: 'string', enum: ['answer', 'retry', 'cancel'] }, note: { type: 'string' } },
+      required: ['run', 'card', 'action'],
+    },
+  },
+  {
+    name: 'finish',
+    description:
+      "End a run and clean up its worktrees. apply: true merges the integration branch into the folder's current branch (the folder must have no uncommitted tracked changes); otherwise the work stays on its branch. Ask the user before apply unless they said to.",
+    inputSchema: { type: 'object', properties: { run: { type: 'string' }, apply: { type: 'boolean' } }, required: ['run'] },
+    timeoutMs: 300000,
+  },
+];
+
+function cardDiff(run, card) {
+  if (card.merge && run.intDir && fs.existsSync(run.intDir)) return G.diff(run.intDir, `${card.merge}^1`, card.merge);
+  if (card.commit && card.base && run.repo) return G.diff(run.repo, card.base, card.commit);
+  if (card.worktree && card.base && fs.existsSync(card.worktree)) return G.git(card.worktree, ['diff', '--no-color', card.base]).then((r) => r.stdout);
+  return Promise.resolve('');
+}
+
+const tools = {
+  async post(args, meta) {
+    const cwd = args.cwd || (await sessionCwd(meta));
+    if (!cwd) throw new Error('Give cwd: the absolute project folder.');
+    const run = await crew.post({ ...args, cwd, lead: { agent: meta.agent, sessionId: meta.sessionId } });
+    showCard(run);
+    const lines = [`Posted run ${run.id} "${run.title}" with ${run.cards.length} card(s):`];
+    for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
+    if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\`` : ''}.`);
+    lines.push(waitHint(run, meta.agent));
+    return lines.join('\n');
+  },
+  async wait(args, meta) {
+    const waitMs = Math.max(0, Math.min(100, args.waitSeconds == null ? 90 : Number(args.waitSeconds))) * 1000;
+    const { run, events } = await crew.wait(args.run, { waitMs, all: !!args.all });
+    const text = crew.report(run, args.all ? run.events : events);
+    if (crew.isSettled(run)) {
+      const merged = run.cards.filter((c) => c.status === 'done' && c.merge).length;
+      const next = [];
+      if (run.cards.some((c) => c.status === 'blocked')) next.push('answer the blocked card(s) with crew_decide');
+      if (run.cards.some((c) => c.status === 'failed')) next.push('retry or cancel the failed card(s)');
+      if (run.status === 'running') next.push(merged ? `crew_finish (apply: true merges ${merged} card(s) into ${run.baseBranch})` : 'crew_finish');
+      return `${text}\nNothing is running. Next: ${next.join('; ')}.`;
+    }
+    return `${text}\n${waitHint(run, meta.agent)}`;
+  },
+  async show(args) {
+    const run = crew.get(args.run);
+    const card = crew.card(run, args.card);
+    const what = args.what || 'result';
+    if (what === 'diff') {
+      const d = await cardDiff(run, card);
+      if (!d.trim()) return `${card.id} has no diff (${card.diffstat || card.status}).`;
+      return d.length > 40000 ? `${d.slice(0, 40000)}\n… (diff cut at 40000 characters; ${d.length} in all)` : d;
+    }
+    if (what === 'log') {
+      const log = crew.readLog(run.id, card.id).slice(-60);
+      return log.map((e) => `[${e.kind}] ${e.text}`).join('\n') || 'No log yet.';
+    }
+    const out = [crew.cardLine(run, card, { long: true })];
+    if (card.changed && card.changed.length) out.push(`Files: ${card.changed.join(', ')}`);
+    if (card.check) out.push(`Check (${card.check.ok ? 'passed' : 'failed'}, ${fmtMs(card.check.ms)}):\n${card.check.output.slice(-1500)}`);
+    if (card.notes.length) out.push(`Notes given to the helper:\n- ${card.notes.map((n) => n.slice(0, 300)).join('\n- ')}`);
+    return out.join('\n');
+  },
+  async decide(args) {
+    return crew.decide(args.run, args.card, args.action, args.note);
+  },
+  async finish(args) {
+    const msg = await crew.finish(args.run, { apply: !!args.apply });
+    closeCard(args.run);
+    return msg;
+  },
+};
+
+for (const t of TOOLS) {
+  vice.exports.handle(`tool:${t.name}`, async (_ctx, args = {}, meta = {}) => tools[t.name](args || {}, meta || {}));
+}
+
+async function registerTools() {
+  try {
+    if (!avail('agent-tools')) return;
+    await vice.modules.call('agent-tools', 'registerTools', [TOOLS]);
+  } catch (err) {
+    vice.log('agent-tools registration skipped:', err && (err.code || err.message));
+  }
+}
+registerTools();
+if (typeof vice.on === 'function') {
+  vice.on('modules-change', () => {
+    registerTools();
+    send('features', features());
+  });
+}
+const features = () => ({ agentTools: avail('agent-tools') });
+
+// ------------------------------------------------------------------ activity card on the lead's pane
+
+const STATUS_ITEM = { running: 'running', merging: 'running', checking: 'running', done: 'done', failed: 'error', cancelled: 'stopped', blocked: 'waiting', queued: 'waiting' };
+const cardTimers = new Map();
+
+function activityOk() {
+  return vice.activity && typeof vice.activity.show === 'function';
+}
+
+function cardModel(run) {
+  const active = run.cards.some((c) => ['running', 'merging', 'checking'].includes(c.status));
+  const failed = run.cards.some((c) => c.status === 'failed');
+  const blocked = run.cards.some((c) => c.status === 'blocked');
+  return {
+    id: `run-${run.id}`,
+    sessionId: run.lead.sessionId || undefined,
+    title: 'Crew',
+    subtitle: `${run.title} · ${crew.counts(run)}`,
+    iconModuleId: vice.moduleId,
+    status: active ? 'running' : blocked ? 'waiting' : failed ? 'error' : run.status === 'finished' ? 'done' : run.settled ? 'done' : 'running',
+    checklist: true,
+    items: run.cards.map((c) => ({
+      id: c.id,
+      label: `${c.title}`,
+      detail: `${AGENTS[c.agent] ? AGENTS[c.agent].name : c.agent} · ${c.status}${c.effort.ms ? ` · ${fmtMs(c.effort.ms)} · ${fmtTok(c.effort.input + c.effort.output)} tok` : ''}${c.live && c.live.last && c.status === 'running' ? ` · ${c.live.last}` : ''}`,
+      status: STATUS_ITEM[c.status] || 'waiting',
+      startedAt: c.status === 'running' ? c.startedAt : undefined,
+      durationMs: c.effort.ms || undefined,
+    })),
+    actions: [{ id: 'open', label: 'Open graph' }, ...(run.status === 'running' && !run.settled ? [{ id: 'stop', label: 'Stop', kind: 'danger' }] : [])],
+    autoCollapseMs: 15000,
+  };
+}
+
+function showCard(run) {
+  if (!activityOk() || !settings().activityCards) return;
+  vice.activity.show(cardModel(run)).catch(() => {});
+}
+
+function updateCard(runId) {
+  if (!activityOk() || cardTimers.has(runId)) return;
+  cardTimers.set(
+    runId,
+    setTimeout(() => {
+      cardTimers.delete(runId);
+      const run = crew.runs.get(runId);
+      if (!run || run.status === 'finished' || !settings().activityCards) return;
+      vice.activity.update(`run-${runId}`, cardModel(run)).catch(() => {});
+    }, 700),
+  );
+}
+
+function closeCard(runId) {
+  if (!activityOk()) return;
+  const run = crew.runs.get(runId) || [...crew.runs.values()].find((r) => r.id.startsWith(runId));
+  if (run) vice.activity.close(`run-${run.id}`).catch(() => {});
+}
+
+if (typeof vice.on === 'function') {
+  vice.on('activity-action', async ({ cardId, actionId }) => {
+    const runId = String(cardId || '').replace(/^run-/, '');
+    if (actionId === 'open') {
+      await vice.ui.open().catch(() => {});
+      send('select', { run: runId });
+    } else if (actionId === 'stop') {
+      await crew.stop(runId).catch((err) => vice.log('stop failed:', err.message));
+    }
+  });
+}
+
+// ------------------------------------------------------------------ live updates to the tab, notifications
+
+const pending = new Set();
+let pushTimer = null;
+crew.on('change', (runId) => {
+  pending.add(runId);
+  updateCard(runId);
+  if (!pushTimer)
+    pushTimer = setTimeout(() => {
+      pushTimer = null;
+      const ids = [...pending];
+      pending.clear();
+      for (const id of ids) {
+        const run = crew.runs.get(id);
+        send('run', run ? { id, summary: crew.summary(run), view: crew.view(id) } : { id, removed: true });
+      }
+      send('usage', crew.usage());
+    }, 150);
+});
+crew.on('log', (run, card, entries) => send('log', { run, card, entries }));
+
+const notified = new Set();
+crew.on('change', (runId) => {
+  const run = crew.runs.get(runId);
+  if (!run || !settings().notify) return;
+  for (const c of run.cards) {
+    const key = `${run.id}/${c.id}/${c.attempt}/${c.status}`;
+    if ((c.status === 'blocked' || c.status === 'failed') && !notified.has(key)) {
+      notified.add(key);
+      vice.notify(`Crew: ${c.title}`, c.status === 'blocked' ? `Asks: ${c.question}` : `Failed: ${String(c.error).split('\n')[0]}`).catch(() => {});
+    }
+  }
+  const key = `${run.id}/settled/${run.seq}`;
+  if (run.settled && run.status === 'running' && !notified.has(`${run.id}/settled`) && run.cards.every((c) => ['done', 'failed', 'cancelled'].includes(c.status))) {
+    notified.add(`${run.id}/settled`);
+    notified.add(key);
+    vice.notify(`Crew: ${run.title}`, `All cards ended: ${crew.counts(run)}`).catch(() => {});
+  }
+});
+
+// ------------------------------------------------------------------ the /crew skill for Claude Code
+
+const SKILL_SRC = path.join(vice.moduleDir || __dirname, 'skill', 'SKILL.md');
+const MARK = '<!-- installed by Vice Crew -->';
+async function claudeHomes() {
+  const dirs = [path.join(os.homedir(), '.claude')];
+  try {
+    if (vice.agents && typeof vice.agents.claudeConfigDirs === 'function') for (const d of await vice.agents.claudeConfigDirs()) if (d) dirs.push(d);
+  } catch {
+    /* no permission or old Vice */
+  }
+  return [...new Set(dirs.map((d) => path.normalize(d)))];
+}
+const skillFile = (home) => path.join(home, 'skills', 'crew', 'SKILL.md');
+
+async function skillState() {
+  const homes = await claudeHomes();
+  return { installed: homes.some((h) => fs.existsSync(skillFile(h))) };
+}
+async function installSkill() {
+  const text = `${fs.readFileSync(SKILL_SRC, 'utf8').trimEnd()}\n\n${MARK}\n`;
+  for (const h of await claudeHomes()) {
+    if (!fs.existsSync(h)) continue;
+    const f = skillFile(h);
+    if (fs.existsSync(f) && !fs.readFileSync(f, 'utf8').includes(MARK)) continue; // the user's own file
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  }
+  return skillState();
+}
+async function removeSkill() {
+  for (const h of await claudeHomes()) {
+    const f = skillFile(h);
+    try {
+      if (fs.readFileSync(f, 'utf8').includes(MARK)) fs.rmSync(path.dirname(f), { recursive: true, force: true });
+    } catch {
+      /* not there */
+    }
+  }
+  return skillState();
+}
+// keep an installed skill up to date with the module
+skillState()
+  .then((s) => s.installed && installSkill())
+  .catch(() => {});
+if (typeof vice.on === 'function') vice.on('uninstall', () => removeSkill());
+
+// ------------------------------------------------------------------ the tab's API
+
+function probe(bin, args) {
+  return new Promise((resolve) => {
+    execFile(bin, args, { windowsHide: true, timeout: 15000 }, (err, out) => resolve(err ? { ok: false, error: err.code === 'ENOENT' ? 'not found' : err.message.split('\n')[0] } : { ok: true, version: String(out).trim().split('\n')[0] }));
+  });
+}
+
+const api = {
+  async state() {
+    const runs = [...crew.runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => crew.summary(r));
+    return { runs, settings: settings(), usage: crew.usage(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+  },
+  run: (id) => crew.view(id),
+  log: (run, card) => crew.readLog(run, card),
+  async diff(runId, cardId) {
+    const run = crew.get(runId);
+    return cardDiff(run, crew.card(run, cardId));
+  },
+  async prompt(runId, cardId) {
+    const run = crew.get(runId);
+    const card = crew.card(run, cardId);
+    return require('./lib/prompt').cardPrompt(card, { run, workDir: card.workDir || run.cwd, attempt: Math.max(1, card.attempt), notes: card.notes });
+  },
+  decide: (run, card, action, note) => crew.decide(run, card, action, note),
+  async stop(run) {
+    await crew.stop(run);
+    return true;
+  },
+  async finish(run, apply) {
+    const msg = await crew.finish(run, { apply: !!apply });
+    closeCard(run);
+    return msg;
+  },
+  remove: (run) => crew.remove(run),
+  async post(spec) {
+    const run = await crew.post({ ...spec, lead: { agent: 'user' } });
+    return run.id;
+  },
+  async pickFolder() {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  },
+  saveSettings(patch) {
+    const cur = vice.storage.get('settings', {}) || {};
+    const next = { ...cur, ...patch, agents: { ...(cur.agents || {}) } };
+    for (const [id, p] of Object.entries((patch && patch.agents) || {})) next.agents[id] = { ...((cur.agents || {})[id] || {}), ...p };
+    vice.storage.set('settings', next);
+    crew.tick();
+    return settings();
+  },
+  async detect() {
+    const s = settings();
+    const out = {};
+    for (const a of Object.values(AGENTS)) out[a.id] = await probe(s.agents[a.id].bin || a.bin, ['--version']);
+    return out;
+  },
+  async openDiff(runId, cardId) {
+    const run = crew.get(runId);
+    const card = cardId ? crew.card(run, cardId) : null;
+    const dir = card && card.worktree && fs.existsSync(card.worktree) ? card.worktree : run.intDir && fs.existsSync(run.intDir) ? run.intDir : run.repo || run.cwd;
+    await vice.workspace.openDiff(dir);
+    return true;
+  },
+  async openFolder(p) {
+    if (p && fs.existsSync(p)) await shell.openPath(p);
+    return true;
+  },
+  async openTerminal(runId, cardId) {
+    const run = crew.get(runId);
+    const card = cardId ? crew.card(run, cardId) : null;
+    const cwd = (card && card.workDir && fs.existsSync(card.workDir) && card.workDir) || run.cwd;
+    await vice.terminal.open({ tool: 'shell', cwd });
+    return true;
+  },
+  installSkill,
+  removeSkill,
+};
+
+if (ipcMain && typeof ipcMain.handle === 'function') {
+  ipcMain.handle('api', async (_e, method, ...args) => {
+    if (!Object.prototype.hasOwnProperty.call(api, method)) throw new Error(`Unknown method ${method}`);
+    return api[method](...args);
+  });
+}
+
+module.exports = { api, tools, TOOLS, crew };
