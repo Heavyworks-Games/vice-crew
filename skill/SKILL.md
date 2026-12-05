@@ -57,6 +57,18 @@ learned.
   other non-text files over 2 MB are left out; everything else is there. The crew_post result says
   what is left out. If the check or a card needs some of those files, pass `include` with
   repo-relative paths or globs (for example `["Assets/Data", "*.bytes"]`).
+- Make the check the one you trust. Helpers fix only what the check shows them, so use the
+  project's own fast tier (build, analyzers, guards, fast tests), not just a compile. If it needs
+  untracked generated files or build outputs from your checkout (Unity's .csproj files,
+  `artifacts/bin`), pass them in `copy`.
+- When behaviour must not change (a simulation digest, a golden hash), pass `same`: a regular
+  expression for those lines of the check output, e.g. `"^digest:"`. A card whose merge changes
+  them goes back to its helper. Give `mayChange: true` to a card that is meant to change them.
+- Put the project's house rules (conventions, forbidden patterns, how to verify) in `rules` once,
+  instead of in every card body.
+- A card that took more than one attempt shows each attempt: helper, time, tokens, and why it
+  ended (check, same, conflict, environment...). Many "environment" attempts mean the helper's
+  sandbox lacks something (network for packages, a tool): fix that, not the card.
 - Read cards: say what facts to return and in what form (file paths, line numbers, a list). The
   summary is all you get, so ask for it to be short.
 - Never put secrets in a card.

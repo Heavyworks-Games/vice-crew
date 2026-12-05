@@ -18,9 +18,18 @@ process.stdin.on('end', async () => {
   const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   const done = [];
   for (const line of input.split('\n')) {
-    const m = line.match(/^(QUOTA-ONCE|PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP|READ)\b ?(.*)$/);
+    const m = line.match(/^(QUOTA-ONCE|ENVFAIL-ONCE|PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP|READ)\b ?(.*)$/);
     if (!m) continue;
     const [, cmd, rest] = m;
+    if (cmd === 'ENVFAIL-ONCE') {
+      // the first run dies like a restore without network; a marker file says it happened
+      if (!fs.existsSync(rest)) {
+        fs.writeFileSync(rest, 'x');
+        process.stderr.write('error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.\n');
+        process.exit(1);
+      }
+      continue;
+    }
     if (cmd === 'READ') {
       // report a file's text, or that the checkout lacks it
       const f = path.join(process.cwd(), rest);

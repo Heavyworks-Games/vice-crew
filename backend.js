@@ -137,6 +137,7 @@ const CARD_SCHEMA = {
     tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Model size (default standard). light: search, listing, short summaries, mechanical edits. heavy: only tricky design, subtle bugs, careful review.' },
     files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
     after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
+    mayChange: { type: 'boolean', description: 'With the run\'s "same": this card is meant to change those lines (an intended behaviour change).' },
   },
   required: ['id', 'title', 'body', 'mode'],
 };
@@ -167,6 +168,26 @@ const TOOLS = [
           items: { type: 'string' },
           description:
             'Big repositories only (over 300 MB or 20,000 files): their worktrees leave out heavy assets (images, models, audio, video, archives, binaries, Unity scenes/prefabs/.asset files) and other non-text files over 2 MB. List repo-relative paths or globs (e.g. "Assets/Data", "*.bytes") that the check or the cards need from those. The result of this call says what is left out.',
+        },
+        copy: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Untracked files or folders (repo-relative) to copy from your checkout into every worktree, e.g. generated .csproj files or build outputs the check needs ("unity/Assembly-CSharp.csproj", "artifacts/bin"). Each card gets its own copy (up to 1.5 GB in all); copies are never committed.',
+        },
+        link: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Untracked folders to link (shared, not copied) into every worktree; default ["node_modules"]. For big read-only folders; use copy for anything a build writes to.',
+        },
+        same: {
+          type: 'string',
+          description:
+            'With check: a regular expression for lines of the check output that must not change, e.g. a determinism digest ("^digest:"). Crew takes them from the untouched code and sends a card back when its merge changes them. Mark a card that is meant to change them with mayChange: true.',
+        },
+        rules: {
+          type: 'string',
+          description: "The project's house rules for every card (conventions, forbidden patterns, how to verify). Given once here instead of in each card body.",
         },
         cards: { type: 'array', items: CARD_SCHEMA, minItems: 1 },
       },
@@ -243,6 +264,9 @@ const tools = {
     for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
     if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\` (first once on the untouched code)` : ''}.`);
     if (run.big && run.sparseNote) lines.push(`${run.sparseNote}${run.include && run.include.length ? ` Also checked out (include): ${args.include.join(', ')}.` : ' Pass include: [paths] if the check or a card needs left-out files.'}`);
+    if (run.copy && run.copy.length) lines.push(`Copied into every worktree: ${run.copy.join(', ')}.`);
+    if (run.same) lines.push(`Lines matching /${run.same}/ must stay as on the untouched code${run.cards.some((c) => c.mayChange) ? ` (except for ${run.cards.filter((c) => c.mayChange).map((c) => c.id).join(', ')})` : ''}.`);
+    if (run.rules) lines.push('Every card gets your project rules.');
     const ql = quotaLine();
     if (ql) lines.push(ql);
     lines.push(waitHint(run, meta.agent));
