@@ -203,7 +203,7 @@ function renderRunbar() {
     h('div', { class: 'spacer' }),
     h('span', { class: 'pill' }, `${done}/${v.cards.length} done`),
     h('span', { class: 'pill' }, `${fmtTok(tok)} helper tokens`),
-    v.status === 'finished' ? h('span', { class: 'pill' }, v.applied ? 'applied' : 'finished') : null,
+    v.status === 'finished' ? h('span', { class: 'pill' }, v.applied ? 'applied' : v.kept ? 'not applied yet' : 'finished') : null,
   );
 }
 
@@ -614,6 +614,9 @@ function renderRunInspector(box, v) {
       { class: 'ins-actions' },
       running && !v.settled ? h('button', { class: 'btn danger', onclick: async () => api('stop', v.id) }, 'Stop run') : null,
       running ? h('button', { class: 'btn primary', onclick: () => finishDialog(v) }, 'Finish…') : null,
+      v.status === 'finished' && v.kept
+        ? h('button', { class: 'btn primary', title: `Merge ${v.branch} into ${v.baseBranch}`, onclick: async () => { try { const msg = await api('apply', v.id); openModal(h('h2', {}, 'Applied'), h('div', { class: 'box' }, msg), h('div', { class: 'foot' }, h('button', { class: 'btn primary', onclick: closeModal }, 'OK'))); } catch (err) { alertBox(err); } } }, `Apply to ${v.baseBranch || 'branch'}`)
+        : null,
       v.status === 'finished' ? h('button', { class: 'btn danger', onclick: async () => (await api('remove', v.id), (S.sel = null), refresh()) }, 'Remove') : null,
       h('button', { class: 'btn', onclick: () => api('openFolder', v.cwd) }, 'Open folder'),
       v.repo ? h('button', { class: 'btn', onclick: () => api('openDiff', v.id) }, 'Git review') : null,

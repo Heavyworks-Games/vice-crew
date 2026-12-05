@@ -27,6 +27,11 @@ gave none, say in one line that you are ready and they can ask for anything).
 ## Pick the helper
 
 - `gemini` (default for read cards): large context. Good at reading much code, research, summaries.
+  It can also generate images (PNG) with its own image tool: use a read card, tell it to use its
+  image generation tool, give an absolute output path outside the repo (e.g. your scratchpad), and
+  ask it to reply with the saved path and the prompt it used, or one line on why it could not. It
+  does not reliably keep to "original design, no brands": images for the game or for marketing
+  need a check by eye.
 - `codex` (default for write cards): good at implementing a precise spec, and at code review.
 - `auto` picks these defaults.
 
@@ -96,4 +101,6 @@ to go ahead.
 
 When nothing is running, call `crew_finish`. `apply: true` merges the run's integration branch into
 the user's current branch; ask the user first unless they told you to. Without apply, the work
-stays on branch `crew/<run>/integration`. Tell the user what was done, by whom, and what failed.
+stays on branch `crew/<run>/integration` and the user's project does not have it: never report the
+work as done then. Say it is on that branch and ask whether to apply (`crew_finish apply: true` on the
+finished run applies it later). Tell the user what was done, by whom, and what failed.

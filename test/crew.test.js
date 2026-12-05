@@ -188,6 +188,15 @@ test('cancel a running card; finish keeps the branch when not applied', async ()
   assert.match(msg, /on branch crew\/.*\/integration/);
   assert.equal(git(repo, 'show', `${run.branch}:k.txt`), 'k');
   assert.ok(!fs.existsSync(path.join(repo, 'k.txt')));
+  // kept work is not "done": the lead is told, and it can still be applied later
+  assert.equal(run.kept, true);
+  assert.match(msg, /NOT in main yet/);
+  assert.match(await crew.finish(run.id), /still on crew\//);
+  assert.match(await crew.finish(run.id, { apply: true }), /Merged crew\/.*\/integration into main/);
+  assert.equal(fs.readFileSync(path.join(repo, 'k.txt'), 'utf8').trim(), 'k');
+  assert.equal(run.kept, false);
+  assert.equal(run.applied, true);
+  await assert.rejects(crew.apply(run.id), /no work waiting/);
 });
 
 test('isolated read cards run in a snapshot with uncommitted changes and cannot touch the folder', async () => {

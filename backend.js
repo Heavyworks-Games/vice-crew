@@ -152,7 +152,7 @@ const TOOLS = [
   {
     name: 'post',
     description:
-      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own subscriptions, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review. Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
+      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own subscriptions, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review, a PNG image (Gemini read card). Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -230,7 +230,7 @@ const TOOLS = [
   {
     name: 'finish',
     description:
-      "End a run and clean up its worktrees. apply: true merges the integration branch into the folder's current branch (the folder must have no uncommitted tracked changes); otherwise the work stays on its branch. Ask the user before apply unless they said to.",
+      "End a run, clean up its worktrees. apply: true merges its branch into the folder's branch (no uncommitted tracked changes). Without it the work is NOT in the user's project: never call that done. Ask before apply unless told; apply: true later still applies it.",
     inputSchema: { type: 'object', properties: { run: { type: 'string' }, apply: { type: 'boolean' } }, required: ['run'] },
     timeoutMs: 300000,
   },
@@ -311,7 +311,7 @@ const tools = {
   },
   async finish(args) {
     const msg = await crew.finish(args.run, { apply: !!args.apply });
-    closeCard(args.run);
+    afterFinish(args.run);
     return msg;
   },
 };
@@ -354,9 +354,9 @@ function cardModel(run) {
     id: `run-${run.id}`,
     sessionId: run.lead.sessionId || undefined,
     title: 'Crew',
-    subtitle: `${run.title} · ${crew.counts(run)}`,
+    subtitle: run.kept ? `${run.title} · on ${run.branch}, not applied to ${run.baseBranch || 'your branch'} yet` : `${run.title} · ${crew.counts(run)}`,
     iconModuleId: vice.moduleId,
-    status: active ? 'running' : blocked ? 'waiting' : failed ? 'error' : run.status === 'finished' ? 'done' : run.settled ? 'done' : 'running',
+    status: active ? 'running' : blocked ? 'waiting' : failed ? 'error' : run.status === 'finished' ? (run.kept ? 'waiting' : 'done') : run.settled ? 'done' : 'running',
     checklist: true,
     items: run.cards.map((c) => ({
       id: c.id,
@@ -366,8 +366,12 @@ function cardModel(run) {
       startedAt: c.status === 'running' ? c.startedAt : undefined,
       durationMs: c.effort.ms || undefined,
     })),
-    actions: [{ id: 'open', label: 'Open graph' }, ...(run.status === 'running' && !run.settled ? [{ id: 'stop', label: 'Stop', kind: 'danger' }] : [])],
-    autoCollapseMs: 15000,
+    actions: [
+      { id: 'open', label: 'Open graph' },
+      ...(run.status === 'running' && !run.settled ? [{ id: 'stop', label: 'Stop', kind: 'danger' }] : []),
+      ...(run.kept ? [{ id: 'apply', label: `Apply to ${run.baseBranch || 'branch'}` }] : []),
+    ],
+    autoCollapseMs: run.kept ? undefined : 15000,
   };
 }
 
@@ -398,10 +402,17 @@ function updateCard(runId) {
     setTimeout(() => {
       cardTimers.delete(runId);
       const run = crew.runs.get(runId);
-      if (!run || run.status === 'finished' || !settings().activityCards || besidePane(run)) return;
+      if (!run || (run.status === 'finished' && !run.kept) || !settings().activityCards || besidePane(run)) return;
       vice.activity.update(`run-${runId}`, cardModel(run)).catch(() => {});
     }, 700),
   );
+}
+
+/** A finished run: its card goes, unless the work waits on a branch (then it says so, with Apply). */
+function afterFinish(runId) {
+  const run = crew.runs.get(runId) || [...crew.runs.values()].find((r) => r.id.startsWith(runId));
+  if (run && run.kept && activityOk() && settings().activityCards && !besidePane(run)) vice.activity.show(cardModel(run)).catch(() => {});
+  else closeCard(runId);
 }
 
 function closeCard(runId) {
@@ -430,6 +441,14 @@ if (typeof vice.on === 'function') {
       }
       if (!opened) await vice.ui.open().catch(() => {});
       send('select', { run: runId });
+    } else if (actionId === 'apply') {
+      try {
+        const msg = await crew.apply(runId);
+        closeCard(runId);
+        vice.notify('Crew', msg).catch(() => {});
+      } catch (err) {
+        vice.notify('Crew: not applied', err.message).catch(() => {});
+      }
     } else if (actionId === 'stop') {
       await crew.stop(runId).catch((err) => vice.log('stop failed:', err.message));
     }
@@ -650,6 +669,11 @@ const api = {
   },
   async finish(run, apply) {
     const msg = await crew.finish(run, { apply: !!apply });
+    afterFinish(run);
+    return msg;
+  },
+  async apply(run) {
+    const msg = await crew.apply(run);
     closeCard(run);
     return msg;
   },
