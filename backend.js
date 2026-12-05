@@ -146,7 +146,7 @@ const TOOLS = [
   {
     name: 'open',
     description:
-      'Open the Crew pane next to this chat: the chat moves into its own Vice workspace with the live crew graph on its right. Call it once when the user runs /crew or asks to see the crew.',
+      'Open the Crew pane next to this chat: the live crew graph opens on the right of this chat, splitting its pane. Call it once when the user runs /crew or asks to see the crew.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -414,7 +414,21 @@ if (typeof vice.on === 'function') {
   vice.on('activity-action', async ({ cardId, actionId }) => {
     const runId = String(cardId || '').replace(/^run-/, '');
     if (actionId === 'open') {
-      await vice.ui.open().catch(() => {});
+      // The graph of this run, split to the right of the chat that posted it (where that chat
+      // is); a run without a live lead chat opens in the Crew tab. A tab that is still loading
+      // gets the run from state() (pendingSelect), an open one from the 'select' message.
+      const run = crew.runs.get(runId);
+      const lead = run && run.lead && run.lead.sessionId;
+      pendingSelect = { run: runId, t: Date.now() };
+      let opened = false;
+      if (lead && vice.workspace && typeof vice.workspace.openBeside === 'function') {
+        opened = await vice.workspace
+          .openBeside(lead)
+          .then(() => true)
+          .catch(() => false);
+        if (opened) setPaired(lead, true);
+      }
+      if (!opened) await vice.ui.open().catch(() => {});
       send('select', { run: runId });
     } else if (actionId === 'stop') {
       await crew.stop(runId).catch((err) => vice.log('stop failed:', err.message));
@@ -543,6 +557,7 @@ if (typeof vice.on === 'function') vice.on('uninstall', () => removeSkill());
 // ------------------------------------------------------------------ New menu -> Crew for a folder
 
 let pendingLaunch = null;
+let pendingSelect = null; // "Open graph" on a run's card: the run a tab that is still loading shows
 if (typeof vice.on === 'function') {
   vice.on('launch', ({ cwd, sessionId } = {}) => {
     // A companion launch (Claude on the left, our tab on the right): make sure Claude has the
@@ -601,7 +616,9 @@ const api = {
     // a launch from the New menu that the tab has not shown yet (it was opening)
     const launch = pendingLaunch && Date.now() - pendingLaunch.t < 60000 ? pendingLaunch : null;
     pendingLaunch = null;
-    return { runs, launch, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+    const select = pendingSelect && Date.now() - pendingSelect.t < 60000 ? pendingSelect.run : null;
+    pendingSelect = null;
+    return { runs, launch, select, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
   },
   /** The tab showed the launch it got live. */
   paired(sessionId, on) {

@@ -83,6 +83,8 @@ async function refresh() {
   const st = await api('state');
   if (st.launch && !LEAD) setTimeout(() => newRunDialog(st.launch.cwd), 50);
   Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, quota: st.quota || {}, agents: st.agents, features: st.features, skill: st.skill });
+  // "Open graph" on a run's card while this tab was opening: show that run
+  if (st.select && S.runs.some((r) => r.id === st.select)) S.sel = st.select;
   if (S.sel && !S.runs.some((r) => r.id === S.sel)) S.sel = null;
   if (!S.sel && S.runs.length) S.sel = S.runs[0].id;
   S.view = S.sel ? await api('run', S.sel) : null;
@@ -111,14 +113,63 @@ function renderAll() {
 
 // ================================================================ top bar
 
-function renderRuns() {
-  const box = $('runs');
-  put(box, 
-    ...S.runs.slice(0, 30).map((r) =>
-      h('div', { class: `run-chip${r.id === S.sel ? ' on' : ''}`, title: `${r.title}\n${r.cwd}\n${r.counts}`, onclick: () => select(r.id) }, h('i', { class: `dot ${runDot(r)}` }), h('span', {}, r.title)),
-    ),
+// The run picker: one button with the shown run; its list has the open runs on top and the
+// finished ones (history) under them.
+let runMenuOpen = false;
+const folderName = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
+
+function runItem(r) {
+  return h(
+    'button',
+    { class: `run-item${r.id === S.sel ? ' on' : ''}`, title: `${r.title}\n${r.cwd}\n${r.counts}`, onclick: () => (closeRunMenu(), select(r.id)) },
+    h('i', { class: `dot ${runDot(r)}` }),
+    h('span', { class: 'ri-main' }, h('span', { class: 'ri-title' }, r.title), h('span', { class: 'ri-sub' }, `${folderName(r.cwd)} · ${ago(r.updatedAt || r.createdAt)} · ${r.counts}`)),
   );
 }
+
+function closeRunMenu() {
+  if (!runMenuOpen) return;
+  runMenuOpen = false;
+  renderRuns();
+}
+
+function renderRuns() {
+  const box = $('runs');
+  const cur = S.runs.find((r) => r.id === S.sel);
+  const open = S.runs.filter((r) => r.status !== 'finished');
+  const past = S.runs.filter((r) => r.status === 'finished');
+  const busy = open.filter((r) => !r.settled).length;
+  const btn = h(
+    'button',
+    {
+      class: `run-pick${runMenuOpen ? ' on' : ''}`,
+      title: 'Pick a run: open ones and history',
+      disabled: !S.runs.length,
+      onclick: (e) => {
+        e.stopPropagation();
+        runMenuOpen = !runMenuOpen;
+        renderRuns();
+      },
+    },
+    cur ? h('i', { class: `dot ${runDot(cur)}` }) : null,
+    h('span', { class: 'rp-title' }, cur ? cur.title : S.runs.length ? 'Pick a run' : 'No runs yet'),
+    open.length ? h('span', { class: 'rp-count', title: `${open.length} open run(s), ${busy} working` }, `${open.length} open`) : null,
+    h('span', { class: 'rp-caret' }, '▾'),
+  );
+  const menu = runMenuOpen
+    ? h(
+        'div',
+        { class: 'run-menu', onclick: (e) => e.stopPropagation() },
+        h('div', { class: 'run-sec' }, `Open · ${open.length}`),
+        ...(open.length ? open.map(runItem) : [h('div', { class: 'run-none' }, 'Nothing open.')]),
+        past.length ? h('div', { class: 'run-sec' }, `History · ${past.length}`) : null,
+        ...past.slice(0, 60).map(runItem),
+      )
+    : null;
+  put(box, btn, menu);
+}
+document.addEventListener('click', closeRunMenu);
+document.addEventListener('keydown', (e) => e.key === 'Escape' && closeRunMenu());
 
 function renderUsage() {
   const box = $('usage');

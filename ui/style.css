@@ -104,36 +104,116 @@ button {
 }
 .runs {
   flex: 1;
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  min-width: 0;
+  position: relative;
   padding: 0 6px;
 }
-.run-chip {
-  display: flex;
+.run-pick {
+  display: inline-flex;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 3px 11px 3px 8px;
+  border-radius: 8px;
+  padding: 4px 9px 4px 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
   cursor: pointer;
   white-space: nowrap;
-  color: var(--text2);
-  max-width: 240px;
-  flex-shrink: 0;
 }
-.run-chip span {
+.run-pick:hover,
+.run-pick.on {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+.run-pick:disabled {
+  cursor: default;
+  color: var(--text2);
+  border-color: var(--border);
+  background: transparent;
+}
+.rp-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-weight: 600;
 }
-.run-chip:hover {
+.rp-count {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.rp-caret {
+  flex-shrink: 0;
+  color: var(--text2);
+  font-size: 11px;
+}
+.run-menu {
+  position: absolute;
+  left: 6px;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.run-sec {
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.run-none {
+  padding: 6px 8px 8px;
+  color: var(--text2);
+  font-size: 12.5px;
+}
+.run-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.run-item:hover {
   background: var(--hover);
 }
-.run-chip.on {
-  border-color: var(--accent);
+.run-item.on {
   background: var(--accent-soft);
-  color: var(--text);
+}
+.ri-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ri-title,
+.ri-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ri-sub {
+  font-size: 11.5px;
+  color: var(--text2);
 }
 .dot {
   width: 8px;
