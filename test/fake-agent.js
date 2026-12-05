@@ -17,9 +17,18 @@ process.stdin.on('end', async () => {
   const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   const done = [];
   for (const line of input.split('\n')) {
-    const m = line.match(/^(PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP)\b ?(.*)$/);
+    const m = line.match(/^(QUOTA-ONCE|PLANJSON|WRITE|APPEND|BLOCK|CRASH-ONCE|CRASH|SLEEP)\b ?(.*)$/);
     if (!m) continue;
     const [, cmd, rest] = m;
+    if (cmd === 'QUOTA-ONCE') {
+      // the first helper to run this hits its plan limit (a marker file says it happened)
+      if (!fs.existsSync(rest)) {
+        fs.writeFileSync(rest, 'x');
+        process.stderr.write("You've hit your usage limit. Try again later.\n");
+        process.exit(1);
+      }
+      continue;
+    }
     if (cmd === 'PLANJSON') {
       out({ final: { action: 'submit', summary: 'planned', question: '', ...JSON.parse(rest) } });
       return;

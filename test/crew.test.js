@@ -294,6 +294,23 @@ test('a huge repo gets sparse worktrees: code only, plus the files a card names'
   assert.equal(git(run.intDir, 'show', 'HEAD:Assets/Level.unity'), 'scene', 'files outside the checkout stay in the commit');
 });
 
+test('a helper out of quota: its card moves to another helper, the attempt does not count', async () => {
+  const repo = makeRepo();
+  const crew = makeCrew({ maxAttempts: 1 });
+  const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-q-')), 'hit');
+  const run = await crew.post({ cwd: repo, cards: [
+    { id: 'a', title: 'a', body: `QUOTA-ONCE ${marker}
+Look.`, mode: 'read', agent: 'codex' },
+  ] });
+  await settle(crew, run);
+  const c = run.cards[0];
+  assert.equal(c.status, 'done', c.error);
+  assert.equal(c.agent, 'gemini');
+  assert.ok(crew.isResting('codex'), 'Codex rests');
+  assert.ok(run.events.some((e) => /out of quota: moved from Codex to Gemini/.test(e.text)));
+  assert.equal(crew.pickAgent('auto', 'write'), 'gemini', 'new write cards skip the resting helper');
+});
+
 test('post validates cards', async () => {
   const repo = makeRepo();
   const crew = makeCrew();

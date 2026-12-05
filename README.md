@@ -61,7 +61,7 @@ are shared into worktrees as junctions so checks run, and are never committed or
 a pool separate from Gemini's. `auto` sends heavy reads there, follows `agy usage` (polled every 3
 minutes) and moves work to the other pool when one runs low, so neither quota goes to waste.
 
-**Big repositories** (over 1 GB or 40 000 tracked files, e.g. a Unity project) get sparse worktrees:
+**Big repositories** (over 300 MB or 20 000 tracked files, e.g. a Unity project) get sparse worktrees:
 only code and text files, plus the files a card names, are checked out; Git LFS files are never
 downloaded and checkout hooks are skipped in Crew's worktrees.
 
