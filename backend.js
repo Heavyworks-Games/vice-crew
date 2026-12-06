@@ -1,5 +1,5 @@
 'use strict';
-// Crew for Vice: the lead agent (Claude) hands task cards to helper agents (Codex, Gemini) that
+// Crew for Vice: the lead agent (Claude) hands task cards to helper agents (Codex, Gemini, Claude API) that
 // run headless in the background, each in its own git worktree. Crew merges their work, runs the
 // check and reports back in a few lines, so the lead spends its tokens on decisions only.
 // The tab shows every run as a live node graph.
@@ -80,7 +80,14 @@ const quotaLine = () => {
   return parts.length ? `Antigravity quota left (lower of weekly / 5 h): ${parts.join(', ')}.` : '';
 };
 
-const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a), quota: quotaByAgent });
+// Claude API helper: Vice gives the command line for its headless Vice Agent (Claude Agent SDK),
+// with the API key of the user's Agent SDK profile (Vice > Accounts > "Run through Agent SDK").
+async function claudeSdkLaunch() {
+  if (!vice.agents || typeof vice.agents.claudeSdk !== 'function') throw new Error('this Vice has no Agent SDK helper: update Vice to 0.2.4 or newer');
+  return vice.agents.claudeSdk();
+}
+const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a), quota: quotaByAgent, launchers: { claude: claudeSdkLaunch } });
+setTimeout(() => crew.checkLaunchers().catch(() => {}), 3000).unref?.();
 // first look shortly after start, then every 3 minutes (cheap: agy only asks the server)
 setTimeout(refreshQuota, 4000).unref?.();
 setInterval(refreshQuota, 180000).unref?.();
@@ -133,7 +140,7 @@ const CARD_SCHEMA = {
     title: { type: 'string' },
     body: { type: 'string', description: 'Everything the helper needs: goal, context, exact steps, what done means. The helper sees nothing else.' },
     mode: { type: 'string', enum: ['read', 'write'], description: 'read: research / review, no changes. write: code changes (merged by Crew).' },
-    agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'agclaude'], description: 'auto (default): codex writes, gemini reads, heavy reads go to agclaude (Claude via Antigravity, a separate quota); it follows the quotas left.' },
+    agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'agclaude', 'claude'], description: 'auto (default): codex writes, gemini reads, heavy reads go to agclaude (Claude via Antigravity, own quota); it follows the quotas left. claude: API credits, if asked.' },
     tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Model size (default standard). light: search, listing, short summaries, mechanical edits. heavy: only tricky design, subtle bugs, careful review.' },
     files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
     after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
@@ -152,7 +159,7 @@ const TOOLS = [
   {
     name: 'post',
     description:
-      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own subscriptions, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review, a PNG image (Gemini read card). Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
+      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own plans, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review, a PNG image (Gemini read card). Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -606,7 +613,17 @@ let modelCache = null;
 async function listModels() {
   if (modelCache && Date.now() - modelCache.t < 600000) return modelCache.list;
   const s = settings();
-  const list = { codex: [], gemini: [], agclaude: [] };
+  const list = {
+    codex: [],
+    gemini: [],
+    agclaude: [],
+    claude: [
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'most capable' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'fast and capable' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'fastest, cheapest' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', note: '' },
+    ],
+  };
   try {
     const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
     const j = JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'));
@@ -637,7 +654,7 @@ const api = {
     pendingLaunch = null;
     const select = pendingSelect && Date.now() - pendingSelect.t < 60000 ? pendingSelect.run : null;
     pendingSelect = null;
-    return { runs, launch, select, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color })) };
+    return { runs, launch, select, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color, launch: !!a.launch })) };
   },
   /** The tab showed the launch it got live. */
   paired(sessionId, on) {
@@ -699,7 +716,14 @@ const api = {
   async detect() {
     const s = settings();
     const out = {};
-    for (const a of Object.values(AGENTS)) out[a.id] = await probe(s.agents[a.id].bin || a.bin, ['--version']);
+    const ready = await crew.checkLaunchers();
+    for (const a of Object.values(AGENTS)) {
+      if (a.launch) {
+        let profile = '';
+        if (!ready[a.id]) profile = ((await claudeSdkLaunch().catch(() => null)) || {}).profile?.name || '';
+        out[a.id] = ready[a.id] ? { ok: false, error: ready[a.id] } : { ok: true, version: `Agent SDK · ${profile || 'API key'}` };
+      } else out[a.id] = await probe(s.agents[a.id].bin || a.bin, ['--version']);
+    }
     return out;
   },
   async openDiff(runId, cardId) {

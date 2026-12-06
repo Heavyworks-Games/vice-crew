@@ -61,6 +61,16 @@ are shared into worktrees as junctions so checks run, and are never committed or
 a pool separate from Gemini's. `auto` sends heavy reads there, follows `agy usage` (polled every 3
 minutes) and moves work to the other pool when one runs low, so neither quota goes to waste.
 
+**Claude API** is a fourth helper: Claude Code on the Claude Agent SDK, billed to an Anthropic API
+key (API credits, which an API promotional credit can cover) instead of a subscription. Vice
+(0.2.4 or newer) starts it: give a profile in Vice › Accounts an API key and turn on *Run through
+Agent SDK*; Crew gets the command line from `vice.agents.claudeSdk()`. It is Vice Agent headless
+(`--json-schema` for the result, prompt on stdin, the project's CLAUDE.md and settings, no session
+saved). Sandboxed: file edits only inside the card's worktree (read cards in a throwaway snapshot),
+other tools without prompts; its shell commands are not sandboxed. Tiers default to Haiku / Sonnet /
+Opus 5.5. `auto` takes it only when the other helpers are out of quota; a lead picks it with
+`agent: "claude"`. Each card reports its cost.
+
 **Big repositories** (over 300 MB or 20 000 tracked files, e.g. a Unity project) get sparse worktrees:
 only code and text files, plus the files a card names, are checked out; Git LFS files are never
 downloaded and checkout hooks are skipped in Crew's worktrees.

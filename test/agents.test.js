@@ -2,7 +2,7 @@
 // The two adapters against real output captured from codex exec --json and agy --output-format stream-json.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { AGENTS, parseResult } = require('../lib/agents');
+const { AGENTS, parseResult, SCHEMA_PATH } = require('../lib/agents');
 
 const run = (agent, lines) => {
   const p = AGENTS[agent].parser();
@@ -67,4 +67,45 @@ test('commands: sandboxed by default, prompt delivery', () => {
 test('parseResult accepts fenced JSON and rejects prose', () => {
   assert.deepEqual(parseResult('```json\n{"action":"block","question":"which?","summary":""}\n```'), { action: 'block', summary: '', question: 'which?' });
   assert.equal(parseResult('All done!'), null);
+});
+
+test('claude (Agent SDK through Vice): tools, structured output, usage, cost', () => {
+  const { log, end } = run('claude', [
+    { type: 'system', subtype: 'init', model: 'claude-sonnet-5-5', apiKeySource: 'ANTHROPIC_API_KEY' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', name: 'Read', input: { file_path: 'C:\p\a.txt' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', is_error: true, content: 'File not found' }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: { action: 'submit', summary: 'done', question: '' } }] } },
+    { type: 'result', subtype: 'success', is_error: false, num_turns: 3, result: '', total_cost_usd: 0.0123, structured_output: { action: 'submit', summary: 'done', question: '' }, usage: { input_tokens: 10, cache_creation_input_tokens: 200, cache_read_input_tokens: 3000, output_tokens: 50 } },
+  ]);
+  assert.deepEqual(log.map((l) => l.kind), ['info', 'text', 'tool', 'error', 'text', 'info']);
+  assert.equal(log[2].text, 'Read C:\p\a.txt');
+  assert.equal(log[4].text, '[submit] done');
+  assert.match(log[5].text, /\$0\.0123 API credit/);
+  assert.deepEqual(end.result, { action: 'submit', summary: 'done', question: '' });
+  assert.deepEqual(end.usage, { input: 3210, cached: 3000, output: 50 });
+  assert.equal(end.costUsd, 0.0123);
+});
+
+test('claude: an error result and the runner failing after it', () => {
+  const { end } = run('claude', [
+    { type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', usage: {} },
+    { type: 'vice_error', message: 'Claude Code returned an error result: Credit balance is too low' },
+  ]);
+  assert.equal(end.result, null);
+  assert.equal(end.error, 'Credit balance is too low');
+  const { end: e2 } = run('claude', [{ type: 'vice_error', message: 'No Agent SDK profile' }]);
+  assert.equal(e2.error, 'No Agent SDK profile');
+});
+
+test('claude: the command comes from Vice; permissions, model, effort', () => {
+  const launch = { command: 'C:\node\node.exe', args: ['C:\vice\viceAgentPrint.mjs'], env: { ANTHROPIC_API_KEY: 'k' } };
+  const c = AGENTS.claude.command({ cwd: 'C:\w', prompt: 'P', mode: 'write', cfg: { model: 'claude-haiku-5-5', effort: 'low' }, launch });
+  assert.equal(c.bin, 'C:\node\node.exe');
+  assert.deepEqual(c.args, ['C:\vice\viceAgentPrint.mjs', '--json-schema', SCHEMA_PATH, '--permission-mode', 'acceptEdits', '--model', 'claude-haiku-5-5', '--effort', 'low']);
+  assert.equal(c.stdin, 'P');
+  assert.deepEqual(c.env, { ANTHROPIC_API_KEY: 'k' });
+  const full = AGENTS.claude.command({ cwd: 'C:\w', prompt: 'P', cfg: { permission: 'full' }, launch, schema: 'plan.json' });
+  assert.ok(full.args.includes('--dangerously-skip-permissions'));
+  assert.ok(full.args.includes('plan.json'));
+  assert.throws(() => AGENTS.claude.command({ cwd: 'C:\w', prompt: 'P' }), /claudeSdk/);
 });

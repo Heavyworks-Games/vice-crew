@@ -856,15 +856,16 @@ function tierPickers(a, c) {
   const rows = {};
   const listId = `models-${a.id}`;
   const datalist = h('datalist', { id: listId });
-  const el = h('div', { class: 'tiers' }, h('div', { class: 'tiers-h' }, h('span', {}, 'Tier'), h('span', {}, 'Model'), a.id === 'codex' ? h('span', {}, 'Effort') : h('span', {})), datalist);
+  const hasEffort = a.id === 'codex' || a.id === 'claude';
+  const el = h('div', { class: 'tiers' }, h('div', { class: 'tiers-h' }, h('span', {}, 'Tier'), h('span', {}, 'Model'), hasEffort ? h('span', {}, 'Effort') : h('span', {})), datalist);
   for (const t of Object.keys(TIER_INFO)) {
     const cur = (c.tiers || {})[t] || {};
     const model = h('input', { type: 'text', value: cur.model || '', placeholder: 'CLI default', list: listId });
-    const effort = h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh'].map((e) => h('option', { value: e }, e || 'default')));
+    const effort = h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh', ...(a.id === 'claude' ? ['max'] : [])].map((e) => h('option', { value: e }, e || 'default')));
     effort.value = cur.effort || '';
     rows[t] = { model, effort };
     el.append(
-      h('div', { class: 'tier-row' }, h('span', { class: 'tier-name', title: TIER_INFO[t][1] }, TIER_INFO[t][0], h('small', {}, TIER_INFO[t][1])), model, a.id === 'codex' ? effort : h('span', {})),
+      h('div', { class: 'tier-row' }, h('span', { class: 'tier-name', title: TIER_INFO[t][1] }, TIER_INFO[t][0], h('small', {}, TIER_INFO[t][1])), model, hasEffort ? effort : h('span', {})),
     );
   }
   api('models')
@@ -872,7 +873,7 @@ function tierPickers(a, c) {
     .catch(() => {});
   return {
     el,
-    value: () => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, { model: r.model.value.trim(), effort: a.id === 'codex' ? r.effort.value : '' }])),
+    value: () => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, { model: r.model.value.trim(), effort: hasEffort ? r.effort.value : '' }])),
   };
 }
 
@@ -899,7 +900,9 @@ async function settingsDialog() {
         'div',
         { class: 'agentset' },
         h('div', { class: 'hd' }, h('i', { class: 'dot', style: `background:${a.color}` }), h('b', {}, a.name), det[a.id], h('span', { class: 'grow' }), h('label', { class: 'toggle' }, f.enabled, 'Use')),
-        h('div', { class: 'cols3' }, h('div', { class: 'field', style: 'grid-column: span 3' }, h('label', {}, 'CLI path'), f.bin)),
+        a.launch
+          ? h('div', { class: 'hint' }, 'Runs Claude Code on the Claude Agent SDK through Vice, billed to the API key of your Agent SDK profile (Vice › Accounts › “Run through Agent SDK”): it spends API credits, not a subscription. Auto uses it only when the other helpers are out.')
+          : h('div', { class: 'cols3' }, h('div', { class: 'field', style: 'grid-column: span 3' }, h('label', {}, 'CLI path'), f.bin)),
         f.tiers.el,
         h('div', { class: 'cols3' }, h('div', { class: 'field' }, h('label', {}, 'At the same time'), f.parallel), h('div', { class: 'field', style: 'grid-column: span 2' }, h('label', {}, 'Permissions'), f.permission)),
         f.network ? h('label', { class: 'toggle' }, f.network, 'Network in the sandbox (npm install, web)') : null,
@@ -920,7 +923,7 @@ async function settingsDialog() {
   openModal(
     h('h2', {}, 'Crew settings'),
     ...boxes.map((b) => b.el),
-    h('p', { class: 'hint' }, 'Sandboxed: Codex edits and runs commands only inside the card’s worktree; Gemini runs in agy’s sandbox, and its read cards work in a throwaway copy of the folder. Full access skips every safety prompt — the helper can run anything as you.'),
+    h('p', { class: 'hint' }, 'Sandboxed: Codex edits and runs commands only inside the card’s worktree; Gemini runs in agy’s sandbox, and its read cards work in a throwaway copy of the folder. Claude API edits only inside the card’s worktree (read cards in a throwaway copy), but its commands are not sandboxed. Full access skips every safety prompt — the helper can run anything as you.'),
     h('div', { class: 'cols3' }, h('div', { class: 'field' }, h('label', {}, 'Time limit per card (min)'), timeout), h('div', { class: 'field' }, h('label', {}, 'Attempts per card'), attempts), h('div', { class: 'field' }, h('label', {}, 'Share into worktrees'), link)),
     h('div', { style: 'display:flex;gap:18px;margin:6px 0 12px' }, h('label', { class: 'toggle' }, cards, 'Progress card on Claude’s pane'), h('label', { class: 'toggle' }, notify, 'Notify when a card fails or asks')),
     h('div', { class: 'agentset' }, h('div', { class: 'hd' }, h('b', {}, 'Claude Code'), h('span', { class: 'grow' }), skillBtn), h('div', { class: 'hint' }, S.features.agentTools ? 'Claude gets the crew_* tools through Agent Tools. The /crew skill teaches it when and how to delegate; it loads only when used.' : '⚠ Install the Agent Tools module so Claude can use Crew’s tools.')),

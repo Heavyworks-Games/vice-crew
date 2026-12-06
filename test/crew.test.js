@@ -329,3 +329,58 @@ test('post validates cards', async () => {
   await assert.rejects(crew.post({ cwd: repo, cards: [{ id: 'a', body: 'x', after: ['zzz'] }] }), /no such card/);
   await assert.rejects(crew.post({ cwd: os.tmpdir(), cards: [{ id: 'a', body: 'x', mode: 'write' }] }), /not in a git repository/);
 });
+
+test('a helper Vice launches: its env reaches the process; without a launch the card moves on', async () => {
+  const repo = makeRepo();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-data-'));
+  const seen = [];
+  const claude = {
+    ...fakeAgent('claude'),
+    name: 'Claude API',
+    launch: true,
+    command: ({ cwd, prompt, launch }) => ({ bin: process.execPath, args: [FAKE], cwd, stdin: prompt, env: launch.env }),
+  };
+  let ready = true;
+  const crew = new Crew({
+    dataDir,
+    agents: { codex: agents.codex, claude },
+    settings: () => ({}),
+    spawn: (bin, args, opts) => {
+      seen.push(opts.env.CREW_TEST_KEY);
+      return require('child_process').spawn(bin, args, opts);
+    },
+    launchers: {
+      claude: async () => {
+        await new Promise((r) => setImmediate(r));
+        if (!ready) throw new Error('No Agent SDK profile');
+        return { command: process.execPath, args: [], env: { CREW_TEST_KEY: 'k1' } };
+      },
+    },
+  });
+  const run = await crew.post({ title: 't', cwd: repo, cards: [{ id: 'a', title: 'a', body: 'WRITE x.txt hi', mode: 'write', agent: 'claude' }] });
+  await settle(crew, run);
+  assert.equal(run.cards[0].status, 'done');
+  assert.equal(run.cards[0].agent, 'claude');
+  assert.deepEqual(seen, ['k1']);
+
+  // the profile is gone: a lead cannot pick it, auto skips it, a queued card moves to another helper
+  ready = false;
+  await assert.rejects(crew.post({ title: 't2', cwd: repo, cards: [{ id: 'b', title: 'b', body: 'WRITE y.txt hi', mode: 'write', agent: 'claude' }] }), /Claude API cannot run: No Agent SDK profile/);
+  assert.equal(crew.pickAgent('auto', 'write'), 'codex');
+  ready = true;
+  const run3 = await crew.post({ title: 't3', cwd: repo, cards: [{ id: 'c', title: 'c', body: 'WRITE z.txt hi', mode: 'write', agent: 'claude' }] });
+  ready = false;
+  await settle(crew, run3);
+  assert.equal(run3.cards[0].status, 'done');
+  assert.equal(run3.cards[0].agent, 'codex');
+});
+
+test('auto takes the Claude API helper only when the others are out', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-data-'));
+  const all = { codex: agents.codex, gemini: agents.gemini, claude: { ...agents.gemini, id: 'claude', name: 'Claude API', launch: true } };
+  const crew = new Crew({ dataDir, agents: all, settings: () => ({}), launchers: { claude: async () => ({}) } });
+  assert.equal(crew.pickAgent('auto', 'read', 'heavy'), 'gemini');
+  crew.resting.set('codex', Date.now() + 60000);
+  crew.resting.set('gemini', Date.now() + 60000);
+  assert.equal(crew.pickAgent('auto', 'write'), 'claude');
+});

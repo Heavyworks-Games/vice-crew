@@ -33,7 +33,11 @@ gave none, say in one line that you are ready and they can ask for anything).
   does not reliably keep to "original design, no brands": images for the game or for marketing
   need a check by eye.
 - `codex` (default for write cards): good at implementing a precise spec, and at code review.
-- `auto` picks these defaults.
+- `agclaude`: Claude through Antigravity (a separate Google quota); careful at review and design.
+- `claude`: Claude Code on the Claude Agent SDK, billed to the user's API credits (needs an Agent
+  SDK profile in Vice). Strong at reading and writing, but it costs money per card: use it when the
+  user asks for it, or when the other helpers are out of quota. Each result reports its cost.
+- `auto` picks these defaults (`claude` only when the others are out).
 
 ## Pick the tier (model size)
 
