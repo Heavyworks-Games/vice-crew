@@ -42,12 +42,16 @@ function quotaByAgent() {
   }
   return out;
 }
+// agy checks for updates on every start, and its background updater opens a visible console window
+// (it flashes and takes focus, even from a fullscreen game). Crew runs agy unattended, so the updater
+// stays off here; the value must be the word true. agy still updates in the user's own terminals.
+const HELPER_ENV = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
 let quotaBusy = false;
 function refreshQuota() {
   if (quotaBusy) return;
   quotaBusy = true;
   const s = settings();
-  execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['usage'], { windowsHide: true, timeout: 30000 }, (err, stdout) => {
+  execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['usage'], { windowsHide: true, timeout: 30000, env: HELPER_ENV }, (err, stdout) => {
     quotaBusy = false;
     if (err) return;
     const pools = {};
@@ -604,7 +608,7 @@ if (typeof vice.on === 'function') {
 
 function probe(bin, args) {
   return new Promise((resolve) => {
-    execFile(bin, args, { windowsHide: true, timeout: 15000 }, (err, out) => resolve(err ? { ok: false, error: err.code === 'ENOENT' ? 'not found' : err.message.split('\n')[0] } : { ok: true, version: String(out).trim().split('\n')[0] }));
+    execFile(bin, args, { windowsHide: true, timeout: 15000, env: HELPER_ENV }, (err, out) => resolve(err ? { ok: false, error: err.code === 'ENOENT' ? 'not found' : err.message.split('\n')[0] } : { ok: true, version: String(out).trim().split('\n')[0] }));
   });
 }
 
@@ -635,7 +639,7 @@ async function listModels() {
     /* no cache: the model box stays free text */
   }
   const out = await new Promise((resolve) =>
-    execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['models'], { windowsHide: true, timeout: 30000 }, (err, stdout) => resolve(err ? '' : String(stdout))),
+    execFile(s.agents.gemini.bin || AGENTS.gemini.bin, ['models'], { windowsHide: true, timeout: 30000, env: HELPER_ENV }, (err, stdout) => resolve(err ? '' : String(stdout))),
   );
   for (const line of out.split(/\r?\n/)) {
     const m = line.match(/^([\w.-]+)\t(.+)$/);
