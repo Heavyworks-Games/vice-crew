@@ -1,18 +1,20 @@
 ---
 name: crew
-description: Delegate big, separable work to helper agents (Codex and Gemini, on the user's other subscriptions) through Vice Crew, to save Claude tokens. Use when the user says /crew, "delegate this", "use codex/gemini for this", "use the crew", or asks to save tokens on a large job (read/summarise a big codebase, implement several independent changes, review a diff).
+description: Delegate big, separable work to helper agents (Codex, Gemini and Claude, on the user's other subscriptions) through Vice Crew, to save your own tokens. Use when the user says /crew or $crew, "delegate this", "use codex/gemini/claude for this", "use the crew", or asks to save tokens on a large job (read/summarise a big codebase, implement several independent changes, review a diff).
 ---
 
 # Crew: delegate to helper agents
 
-You are the lead. Crew (a Vice module) runs Codex and Gemini headless in the background, each card
-in its own git worktree. Crew commits, merges and runs the check itself. You spend tokens only on
-planning, short results and decisions. The user watches the run as a graph in the Crew tab.
+You are the lead, whichever agent you are (Claude Code or Codex). Crew (a Vice module) runs Codex,
+Gemini and Claude headless in the background, each card in its own git worktree. Crew commits,
+merges and runs the check itself. You spend tokens only on planning, short results and decisions.
+The user watches the run as a graph in the Crew tab.
 
-Tools (Vice Agent Tools; load them with ToolSearch "crew_" if they are deferred):
+Tools (Vice Agent Tools, MCP server `vice-agent-tools`; in Claude Code load them with ToolSearch
+"crew_" if they are deferred):
 `crew_open`, `crew_post`, `crew_wait`, `crew_show`, `crew_decide`, `crew_finish`.
 
-**First, when the user typed /crew: call `crew_open` once.** It moves this chat into its own Vice
+**First, when the user typed /crew (Codex: $crew): call `crew_open` once.** It moves this chat into its own Vice
 workspace with the live crew graph next to it. Then carry on with the user's request (if they
 gave none, say in one line that you are ready and they can ask for anything).
 
@@ -32,12 +34,17 @@ gave none, say in one line that you are ready and they can ask for anything).
   ask it to reply with the saved path and the prompt it used, or one line on why it could not. It
   does not reliably keep to "original design, no brands": images for the game or for marketing
   need a check by eye.
-- `codex` (default for write cards): good at implementing a precise spec, and at code review.
+- `codex`: good at implementing a precise spec, and at code review.
+- `claudesub`: Claude Code on the user's Claude subscription accounts (Crew spreads the cards over
+  the accounts and moves on when one is at its limit). Strong at careful coding, design and review.
 - `agclaude`: Claude through Antigravity (a separate Google quota); careful at review and design.
 - `claude`: Claude Code on the Claude Agent SDK, billed to the user's API credits (needs an Agent
   SDK profile in Vice). Strong at reading and writing, but it costs money per card: use it when the
   user asks for it, or when the other helpers are out of quota. Each result reports its cost.
-- `auto` picks these defaults (`claude` only when the others are out).
+- `auto` (the default) spreads the work over the user's plans by the quota left, and keeps it off
+  your own plan where it can: for a Claude lead Codex writes and Gemini reads; for a Codex lead
+  `claudesub` writes and takes the heavy reads, and Gemini reads the rest (`claude` only when
+  the others are out). Name a helper yourself only when the card needs that one.
 
 ## Pick the tier (model size)
 
@@ -87,9 +94,13 @@ to go ahead.
 
 ## Wait without spending turns
 
-`crew_post` and `crew_wait` give a `wait.js` command. Run it with Bash in the background
-(`run_in_background: true`); you are woken when a card finishes. Then call `crew_wait` with
-`waitSeconds: 0` to read the results. Do not poll in a loop.
+The result of `crew_post` and `crew_wait` says how to wait; do what it says.
+- Claude Code gets a `wait.js` command. Run it with Bash in the background
+  (`run_in_background: true`); you are woken when a card finishes. Then call `crew_wait` with
+  `waitSeconds: 0` to read the results.
+- Codex gets a `waitSeconds` value. Call `crew_wait` with it: the one call blocks until a card
+  finishes, fails or asks. Call it again while cards are open.
+Do not poll in a short loop, and do not do a card's work yourself while its helper runs.
 
 ## Check results
 

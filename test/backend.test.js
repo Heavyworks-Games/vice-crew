@@ -129,3 +129,20 @@ test('errors are clear', async () => {
 });
 
 test.after(() => crew.flush());
+
+test('a Codex lead waits in one long call; Claude keeps the background wait', async () => {
+  const { maxWaitSec } = require('../backend');
+  assert.equal(maxWaitSec('claude'), 100);
+  assert.equal(maxWaitSec('agy'), 100);
+  const sec = maxWaitSec('codex');
+  assert.ok(sec >= 30 && sec <= 840, `codex waits ${sec} s`);
+  const out = await tools.post({ cwd: repo, cards: [{ id: 'w', title: 'w', body: 'WRITE w.txt hi', mode: 'write' }] }, { agent: 'codex', sessionId: 'tab-1' });
+  const id = out.match(/Posted run (\S+)/)[1];
+  assert.match(out, new RegExp(`call crew_wait with run "${id}" and waitSeconds: ${sec}`));
+  assert.doesNotMatch(out, /wait\.js/);
+  assert.equal(crew.get(id).lead.agent, 'codex');
+  let text = '';
+  for (let i = 0; i < 20 && !/Nothing is running/.test(text); i++) text = await tools.wait({ run: id, waitSeconds: 600 }, { agent: 'codex' });
+  assert.match(text, /✓ w/);
+  await tools.finish({ run: id }, { agent: 'codex' });
+});

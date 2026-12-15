@@ -109,3 +109,53 @@ test('claude: the command comes from Vice; permissions, model, effort', () => {
   assert.ok(full.args.includes('plan.json'));
   assert.throws(() => AGENTS.claude.command({ cwd: 'C:\w', prompt: 'P' }), /claudeSdk/);
 });
+
+test('claudesub: Claude Code headless on a subscription account; no key, no user settings', () => {
+  const launch = { command: 'C:\\cc\\claude.exe', args: [], env: { CLAUDE_CONFIG_DIR: 'C:\\profiles\\max' }, account: { id: 'max', name: 'max' } };
+  const c = AGENTS.claudesub.command({ cwd: 'C:\\w', prompt: 'P', mode: 'write', cfg: { model: 'claude-sonnet-5-5', effort: 'medium' }, launch });
+  assert.equal(c.bin, 'C:\\cc\\claude.exe');
+  assert.equal(c.stdin, 'P');
+  assert.deepEqual(c.args.slice(0, 5), ['-p', '--output-format', 'stream-json', '--verbose', '--json-schema']);
+  assert.deepEqual(JSON.parse(c.args[5]).required, ['action', 'summary', 'question'], 'the schema goes in as JSON text');
+  for (const flag of ['--no-session-persistence', '--strict-mcp-config']) assert.ok(c.args.includes(flag));
+  assert.equal(c.args[c.args.indexOf('--setting-sources') + 1], 'project,local');
+  assert.equal(c.args[c.args.indexOf('--permission-mode') + 1], 'acceptEdits');
+  assert.equal(c.args[c.args.indexOf('--model') + 1], 'claude-sonnet-5-5');
+  assert.equal(c.args[c.args.indexOf('--effort') + 1], 'medium');
+  assert.deepEqual(c.env, { CLAUDE_CONFIG_DIR: 'C:\\profiles\\max' });
+  assert.ok(c.unsetEnv.includes('ANTHROPIC_API_KEY') && c.unsetEnv.includes('ANTHROPIC_AUTH_TOKEN'));
+  assert.ok(!c.unsetEnv.includes('CLAUDE_CONFIG_DIR'));
+  // the default account: no folder of its own, so one inherited from Vice's environment is dropped
+  const def = AGENTS.claudesub.command({ cwd: 'C:\\w', prompt: 'P', cfg: { permission: 'full' }, launch: { command: 'claude', args: ['cli.js'], env: {} } });
+  assert.ok(def.unsetEnv.includes('CLAUDE_CONFIG_DIR'));
+  assert.deepEqual(def.args.slice(0, 2), ['cli.js', '-p']);
+  assert.ok(def.args.includes('--dangerously-skip-permissions') && !def.args.includes('--permission-mode'));
+  assert.throws(() => AGENTS.claudesub.command({ cwd: 'C:\\w', prompt: 'P' }), /subscription account/);
+});
+
+test('claudesub: the stream; no API cost; a rejected rate limit is a usage limit', () => {
+  const { log, end } = run('claudesub', [
+    { type: 'system', subtype: 'init', model: 'claude-haiku-5-5', apiKeySource: 'none' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: { action: 'submit', summary: 'pong', question: '' } }] } },
+    { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1797321600, rateLimitType: 'five_hour' } },
+    { type: 'result', is_error: false, result: '{}', structured_output: { action: 'submit', summary: 'pong', question: '' }, total_cost_usd: 0.0052, num_turns: 2, usage: { input_tokens: 2, output_tokens: 95, cache_read_input_tokens: 100 } },
+  ]);
+  assert.match(log[0].text, /subscription/);
+  assert.equal(log[0].kind, 'info');
+  assert.match(log.at(-1).text, /2 turn\(s\) · subscription/);
+  assert.equal(end.result.summary, 'pong');
+  assert.equal(end.costUsd, 0);
+  assert.deepEqual(end.usage, { input: 102, cached: 100, output: 95 });
+  assert.equal(end.limit.status, 'allowed');
+
+  const key = run('claudesub', [{ type: 'system', subtype: 'init', model: 'm', apiKeySource: 'ANTHROPIC_API_KEY' }]);
+  assert.equal(key.log[0].kind, 'error', 'a run that is billed to a key says so');
+
+  const out = run('claudesub', [
+    { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1797321600, rateLimitType: 'five_hour' } },
+    { type: 'result', is_error: true, result: 'Try again at 3pm', num_turns: 0 },
+  ]);
+  assert.equal(out.end.result, null);
+  assert.match(out.end.error, /usage limit/);
+  assert.equal(out.end.limit.resetsAt, 1797321600);
+});

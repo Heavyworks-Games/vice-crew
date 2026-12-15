@@ -384,3 +384,115 @@ test('auto takes the Claude API helper only when the others are out', () => {
   crew.resting.set('gemini', Date.now() + 60000);
   assert.equal(crew.pickAgent('auto', 'write'), 'claude');
 });
+
+// ------------------------------------------------------------------ Claude subscriptions: accounts
+
+function subCrew({ accounts = ['a', 'b'], off = [] } = {}) {
+  const { pickAccount } = require('../lib/accounts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-data-'));
+  const used = [];
+  const list = accounts.map((id) => ({ id, name: id.toUpperCase(), dir: `/cfg/${id}`, signedIn: true }));
+  const claudesub = {
+    ...fakeAgent('claudesub'),
+    name: 'Claude',
+    launch: true,
+    accounts: true,
+    command: ({ cwd, prompt, launch }) => ({ bin: process.execPath, args: [FAKE], cwd, stdin: prompt, env: launch.env, unsetEnv: ['CREW_TEST_SECRET'] }),
+  };
+  const crew = new Crew({
+    dataDir,
+    agents: { codex: agents.codex, gemini: agents.gemini, claudesub },
+    settings: () => ({ agents: { claudesub: { parallel: 2 } } }),
+    spawn: (bin, args, opts) => {
+      used.push({ dir: opts.env.CLAUDE_CONFIG_DIR, secret: opts.env.CREW_TEST_SECRET });
+      return require('child_process').spawn(bin, args, opts);
+    },
+    launchers: {
+      claudesub: async (ctx = {}) => {
+        await new Promise((r) => setImmediate(r));
+        const p = pickAccount(list, { off, busy: ctx.busy, resting: ctx.resting });
+        if (!p.account) throw Object.assign(new Error(p.error), { quota: !!p.quota, until: p.until });
+        return { command: process.execPath, args: [], env: { CLAUDE_CONFIG_DIR: p.account.dir }, account: { id: p.account.id, name: p.account.name } };
+      },
+    },
+  });
+  return { crew, used };
+}
+
+test('claude subscriptions: two cards at once run on two accounts; an API key in the env is dropped', async () => {
+  const repo = makeRepo();
+  const { crew, used } = subCrew();
+  process.env.CREW_TEST_SECRET = 'key';
+  try {
+    const run = await crew.post({
+      title: 't',
+      cwd: repo,
+      cards: [
+        { id: 'a', title: 'a', body: 'SLEEP 400\nWRITE a1.txt hi', mode: 'write', agent: 'claudesub', files: ['a1.txt'] },
+        { id: 'b', title: 'b', body: 'SLEEP 400\nWRITE b1.txt hi', mode: 'write', agent: 'claudesub', files: ['b1.txt'] },
+      ],
+    });
+    await settle(crew, run);
+    assert.deepEqual(run.cards.map((c) => c.status), ['done', 'done']);
+    assert.deepEqual(run.cards.map((c) => c.accountName).sort(), ['A', 'B']);
+    assert.deepEqual(used.map((u) => u.dir).sort(), ['/cfg/a', '/cfg/b']);
+    assert.ok(used.every((u) => u.secret === undefined), 'unsetEnv names are removed from the helper env');
+  } finally {
+    delete process.env.CREW_TEST_SECRET;
+  }
+});
+
+test('claude subscriptions: an account at its limit rests and the card goes on with the next account', async () => {
+  const repo = makeRepo();
+  const { crew, used } = subCrew();
+  const marker = path.join(os.tmpdir(), `crew-quota-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const run = await crew.post({ title: 't', cwd: repo, cards: [{ id: 'a', title: 'a', body: `QUOTA-ONCE ${marker}\nWRITE x.txt hi`, mode: 'write', agent: 'claudesub' }] });
+  await settle(crew, run);
+  const card = run.cards[0];
+  assert.equal(card.status, 'done');
+  assert.equal(card.agent, 'claudesub', 'the card stays with the helper');
+  assert.equal(card.accountName, 'B');
+  assert.equal(card.attempt, 1, 'the attempt that hit the limit does not count');
+  assert.deepEqual(used.map((u) => u.dir), ['/cfg/a', '/cfg/b']);
+  assert.deepEqual(card.attempts.map((x) => [x.account, x.outcome]), [['A', 'quota'], ['B', 'done']]);
+  assert.ok(crew.accountCtx('claudesub').resting.a > Date.now());
+  assert.equal(crew.isResting('claudesub'), false, 'one account out is not the helper out');
+  fs.rmSync(marker, { force: true });
+});
+
+test('claude subscriptions: every account at its limit, the helper rests and the card moves to another helper', async () => {
+  const repo = makeRepo();
+  const { crew } = subCrew({ accounts: ['a'] });
+  const marker = path.join(os.tmpdir(), `crew-quota-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const run = await crew.post({ title: 't', cwd: repo, cards: [{ id: 'a', title: 'a', body: `QUOTA-ONCE ${marker}\nWRITE x.txt hi`, mode: 'write', agent: 'claudesub' }] });
+  await settle(crew, run);
+  assert.equal(run.cards[0].status, 'done');
+  assert.equal(run.cards[0].agent, 'codex');
+  assert.equal(crew.isResting('claudesub'), true);
+  // still "able to run": a later check does not mark it as missing, and auto skips it while it rests
+  assert.equal((await crew.checkLaunchers()).claudesub, null);
+  assert.equal(crew.pickAgent('auto', 'write', 'standard', 'codex'), 'gemini');
+  fs.rmSync(marker, { force: true });
+});
+
+test('auto follows the lead: a Codex lead keeps the work off its own plan', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-data-'));
+  const mk = (id, name) => ({ ...agents.gemini, id, name });
+  const all = { codex: agents.codex, gemini: agents.gemini, agclaude: mk('agclaude', 'AG Claude'), claudesub: mk('claudesub', 'Claude'), claude: mk('claude', 'Claude API') };
+  const on = { claudesub: true };
+  const crew = new Crew({ dataDir, agents: all, settings: () => ({ agents: { claudesub: { enabled: on.claudesub } } }) });
+  const pick = (mode, tier, lead) => crew.pickAgent('auto', mode, tier, lead);
+  // a Claude lead (and the user): as before, the subscriptions after the other plans
+  assert.equal(pick('write', 'standard', 'claude'), 'codex');
+  assert.equal(pick('read', 'standard', 'claude'), 'gemini');
+  assert.equal(pick('read', 'heavy', ''), 'agclaude');
+  // a Codex lead
+  assert.equal(pick('write', 'standard', 'codex'), 'claudesub');
+  assert.equal(pick('read', 'heavy', 'codex'), 'claudesub');
+  assert.equal(pick('read', 'light', 'codex'), 'gemini');
+  on.claudesub = false;
+  assert.equal(pick('write', 'standard', 'codex'), 'gemini', 'no Claude subscription: the other plans before Codex itself');
+  crew.resting.set('gemini', Date.now() + 60000);
+  crew.resting.set('agclaude', Date.now() + 60000);
+  assert.equal(pick('write', 'standard', 'codex'), 'codex', 'Codex helpers before API credits');
+});

@@ -1,13 +1,14 @@
 # Crew for Vice
 
-A [Vice](https://github.com/Heavyworks-Games/vice) module that lets **Claude hand work to Codex and Gemini**
-as background helpers on your other subscriptions, so Claude spends its tokens on planning and
-decisions, not on the heavy lifting.
+A [Vice](https://github.com/Heavyworks-Games/vice) module that lets **a lead chat (Claude Code or Codex) hand work to
+Codex, Gemini and Claude** as background helpers on your other subscriptions, so the lead spends its
+tokens on planning and decisions, not on the heavy lifting.
 
 ```
-Claude (lead) ──crew_post──▶ Crew ──▶ Codex  (codex exec)   ─┐ each in its own git worktree
-                                  └─▶ Gemini (agy --print)  ─┤
-Claude ◀──crew_wait── short results ◀── merge + check ◀──────┘   crew/<run>/integration
+Lead ──crew_post──▶ Crew ──▶ Codex  (codex exec)   ─┐ each in its own git worktree
+(Claude Code           ├─▶ Gemini (agy --print)  ─┤
+ or Codex)             └─▶ Claude (claude -p)    ─┤
+Lead ◀──crew_wait── short results ◀── merge + check ┘   crew/<run>/integration
 ```
 
 - **New crew in one sentence.** Vice's sidebar **New ▾ → Crew** opens a one-box composer for the
@@ -31,14 +32,30 @@ Claude ◀──crew_wait── short results ◀── merge + check ◀──�
 | Tool | What it does |
 | --- | --- |
 | `crew_open` | Move the calling chat into its own workspace with the Crew pane beside it (`/crew`) |
-| `crew_post` | Start a run: `{ title, cwd?, check?, cards: [{ id, title, body, mode: read\|write, agent?: auto\|codex\|gemini, tier?: light\|standard\|heavy, files?, after? }] }` |
-| `crew_wait` | New results since the last call (waits up to 100 s), each card once, with its summary and diff size |
+| `crew_post` | Start a run: `{ title, cwd?, check?, cards: [{ id, title, body, mode: read\|write, agent?: auto\|codex\|gemini\|agclaude\|claudesub\|claude, tier?: light\|standard\|heavy, files?, after? }] }` |
+| `crew_wait` | New results since the last call (waits up to 100 s; a Codex lead up to 14 min), each card once, with its summary and diff size |
 | `crew_show` | One card's `result`, `diff` or `log` |
 | `crew_decide` | `answer` a blocked card, `retry` with a note (a merged card is reverted first), `cancel` |
 | `crew_finish` | Clean up; `apply: true` merges the integration branch into your current branch |
 
-The optional **/crew skill** (Settings → *Install /crew skill*) teaches Claude when delegating pays
-off and how to write good cards. It is loaded only when used.
+The optional **crew skill** (Settings → *Install /crew skill*) teaches the lead when delegating pays
+off and how to write good cards. It is loaded only when used: `/crew` in Claude Code, `$crew` in Codex
+(it is installed into both).
+
+## Leads
+
+Any Claude Code or Codex chat in Vice can lead: both get the `crew_*` tools through Agent Tools, and
+the run, its progress card and the Crew pane (`crew_open`) belong to the chat that posted it.
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Skill | `/crew` | `$crew` |
+| Waiting | `wait.js` in the background (no turns) | one `crew_wait` call that blocks until a card ends (up to 14 minutes: the tool timeout Agent Tools sets for Codex) |
+| `auto` | Codex writes, Gemini reads, heavy reads go to AG Claude; Claude subscriptions after those | Claude subscriptions write and take heavy reads, Gemini reads; Codex helpers after the other plans |
+
+`auto` keeps the work off the lead's own plan where it can. The sidebar's **New ▾ → Crew** opens a Claude
+chat beside the pane (Vice's module manifest names one companion tool); for a Codex lead, open a Codex chat
+in the folder (or **Lead with Codex** in the Crew tab) and ask it to use the crew.
 
 ## Helpers
 
@@ -61,7 +78,18 @@ are shared into worktrees as junctions so checks run, and are never committed or
 a pool separate from Gemini's. `auto` sends heavy reads there, follows `agy usage` (polled every 3
 minutes) and moves work to the other pool when one runs low, so neither quota goes to waste.
 
-**Claude API** is a fourth helper: Claude Code on the Claude Agent SDK, billed to an Anthropic API
+**Claude** (`claudesub`) is Claude Code itself (`claude -p`) on your Claude subscriptions: every account
+that is signed in under Vice › Accounts (the default one and each profile; a profile with only an API
+key is not one). No API credits are spent and no key or token is read: each run gets the account's
+config folder (`CLAUDE_CONFIG_DIR`), with any `ANTHROPIC_API_KEY` taken out of its environment. Cards go
+to the account with the least work; an account that hits its plan's limit rests until the limit resets
+and the card goes on with the next account; when all are out, the card moves to another helper.
+Settings lists the accounts: untick the one your own lead chat uses to keep its limit for the chat.
+The user's own settings, hooks, plugins and MCP servers stay out of helper runs; the project's
+CLAUDE.md and settings apply. Sandboxed: file edits only inside the card's worktree (read cards in a
+throwaway snapshot); its shell commands are not sandboxed. Tiers default to Haiku / Sonnet / Opus 5.5.
+
+**Claude API** is a fifth helper: Claude Code on the Claude Agent SDK, billed to an Anthropic API
 key (API credits, which an API promotional credit can cover) instead of a subscription. Vice
 (0.2.4 or newer) starts it: give a profile in Vice › Accounts an API key and turn on *Run through
 Agent SDK*; Crew gets the command line from `vice.agents.claudeSdk()`. It is Vice Agent headless

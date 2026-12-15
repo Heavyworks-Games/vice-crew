@@ -44,6 +44,7 @@ const S = {
   usage: {},
   quota: {},
   agents: [],
+  accounts: [],
   features: {},
   skill: {},
   sel: null,
@@ -82,7 +83,7 @@ function runDot(r) {
 async function refresh() {
   const st = await api('state');
   if (st.launch && !LEAD) setTimeout(() => newRunDialog(st.launch.cwd), 50);
-  Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, quota: st.quota || {}, agents: st.agents, features: st.features, skill: st.skill });
+  Object.assign(S, { runs: st.runs.filter(mine), settings: st.settings, usage: st.usage, quota: st.quota || {}, agents: st.agents, accounts: st.accounts || [], features: st.features, skill: st.skill });
   // "Open graph" on a run's card while this tab was opening: show that run
   if (st.select && S.runs.some((r) => r.id === st.select)) S.sel = st.select;
   if (S.sel && !S.runs.some((r) => r.id === S.sel)) S.sel = null;
@@ -260,7 +261,8 @@ function cardNodeContent(c) {
 }
 
 function leadNodeContent(v) {
-  const who = v.lead && v.lead.agent === 'user' ? 'You' : 'Claude';
+  const LEADS = { user: 'You', claude: 'Claude', codex: 'Codex', agy: 'Gemini', gemini: 'Gemini' };
+  const who = (v.lead && LEADS[v.lead.agent]) || 'Claude';
   return [
     h('div', { class: 'hd' }, h('span', { class: 'tag' }, 'Lead'), h('span', { class: `st ${v.settled || v.status === 'finished' ? 'done' : 'running'}` }, v.settled || v.status === 'finished' ? '✓' : '')),
     h('div', { class: 'big' }, who),
@@ -856,12 +858,12 @@ function tierPickers(a, c) {
   const rows = {};
   const listId = `models-${a.id}`;
   const datalist = h('datalist', { id: listId });
-  const hasEffort = a.id === 'codex' || a.id === 'claude';
+  const hasEffort = a.id === 'codex' || a.id === 'claude' || a.id === 'claudesub';
   const el = h('div', { class: 'tiers' }, h('div', { class: 'tiers-h' }, h('span', {}, 'Tier'), h('span', {}, 'Model'), hasEffort ? h('span', {}, 'Effort') : h('span', {})), datalist);
   for (const t of Object.keys(TIER_INFO)) {
     const cur = (c.tiers || {})[t] || {};
     const model = h('input', { type: 'text', value: cur.model || '', placeholder: 'CLI default', list: listId });
-    const effort = h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh', ...(a.id === 'claude' ? ['max'] : [])].map((e) => h('option', { value: e }, e || 'default')));
+    const effort = h('select', {}, ...['', 'low', 'medium', 'high', 'xhigh', ...(a.id === 'claude' || a.id === 'claudesub' ? ['max'] : [])].map((e) => h('option', { value: e }, e || 'default')));
     effort.value = cur.effort || '';
     rows[t] = { model, effort };
     el.append(
@@ -885,7 +887,9 @@ async function settingsDialog() {
     const c = s.agents[a.id] || {};
     const f = {
       enabled: h('input', { type: 'checkbox', checked: c.enabled }),
-      bin: h('input', { type: 'text', value: c.bin || '', placeholder: a.id === 'codex' ? 'codex' : 'agy (Antigravity CLI)' }),
+      bin: h('input', { type: 'text', value: c.bin || '', placeholder: a.id === 'codex' ? 'codex' : a.accounts ? 'claude (Claude Code)' : 'agy (Antigravity CLI)' }),
+      // Claude subscriptions: one box per account Vice knows; an unticked one is never used
+      accounts: a.accounts ? S.accounts.map((x) => ({ id: x.id, box: h('input', { type: 'checkbox', checked: x.on, disabled: !x.signedIn }), x })) : null,
       tiers: tierPickers(a, c),
       parallel: h('input', { type: 'number', min: 1, max: 8, value: c.parallel || 2 }),
       permission: h('select', {}, h('option', { value: 'sandbox' }, 'Sandboxed (recommended)'), h('option', { value: 'full' }, 'Full access, no prompts')),
@@ -900,7 +904,22 @@ async function settingsDialog() {
         'div',
         { class: 'agentset' },
         h('div', { class: 'hd' }, h('i', { class: 'dot', style: `background:${a.color}` }), h('b', {}, a.name), det[a.id], h('span', { class: 'grow' }), h('label', { class: 'toggle' }, f.enabled, 'Use')),
-        a.launch
+        a.accounts
+          ? h(
+              'div',
+              {},
+              h('div', { class: 'hint' }, 'Runs Claude Code itself (claude -p) on your Claude subscriptions: every account that is signed in under Vice › Accounts. No API credits are spent. Cards go to the account with the least work, and an account at its plan’s limit rests while the others go on. Untick the account your own lead chat uses if you want to keep its limit for the chat.'),
+              h(
+                'div',
+                { style: 'display:flex;flex-wrap:wrap;gap:6px 18px;margin:6px 0' },
+                ...(f.accounts.length ? f.accounts : []).map(({ box, x }) =>
+                  h('label', { class: 'toggle', title: x.signedIn ? x.email || x.name : 'Not signed in with a subscription (an API key profile, or signed out)' }, box, `${x.name}${x.plan ? ` · ${x.plan}` : ''}${!x.signedIn ? ' · no subscription login' : x.restingUntil > Date.now() ? ` · at its limit until ${new Date(x.restingUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`),
+                ),
+                f.accounts.length ? null : h('span', { class: 'hint' }, 'No Claude account found.'),
+              ),
+              h('div', { class: 'cols3' }, h('div', { class: 'field', style: 'grid-column: span 3' }, h('label', {}, 'CLI path'), f.bin)),
+            )
+          : a.launch
           ? h('div', { class: 'hint' }, 'Runs Claude Code on the Claude Agent SDK through Vice, billed to the API key of your Agent SDK profile (Vice › Accounts › “Run through Agent SDK”): it spends API credits, not a subscription. Auto uses it only when the other helpers are out.')
           : h('div', { class: 'cols3' }, h('div', { class: 'field', style: 'grid-column: span 3' }, h('label', {}, 'CLI path'), f.bin)),
         f.tiers.el,
@@ -923,10 +942,10 @@ async function settingsDialog() {
   openModal(
     h('h2', {}, 'Crew settings'),
     ...boxes.map((b) => b.el),
-    h('p', { class: 'hint' }, 'Sandboxed: Codex edits and runs commands only inside the card’s worktree; Gemini runs in agy’s sandbox, and its read cards work in a throwaway copy of the folder. Claude API edits only inside the card’s worktree (read cards in a throwaway copy), but its commands are not sandboxed. Full access skips every safety prompt — the helper can run anything as you.'),
+    h('p', { class: 'hint' }, 'Sandboxed: Codex edits and runs commands only inside the card’s worktree; Gemini runs in agy’s sandbox, and its read cards work in a throwaway copy of the folder. Claude (subscription and API) edits only inside the card’s worktree (read cards in a throwaway copy), but its commands are not sandboxed. Full access skips every safety prompt — the helper can run anything as you.'),
     h('div', { class: 'cols3' }, h('div', { class: 'field' }, h('label', {}, 'Time limit per card (min)'), timeout), h('div', { class: 'field' }, h('label', {}, 'Attempts per card'), attempts), h('div', { class: 'field' }, h('label', {}, 'Share into worktrees'), link)),
-    h('div', { style: 'display:flex;gap:18px;margin:6px 0 12px' }, h('label', { class: 'toggle' }, cards, 'Progress card on Claude’s pane'), h('label', { class: 'toggle' }, notify, 'Notify when a card fails or asks')),
-    h('div', { class: 'agentset' }, h('div', { class: 'hd' }, h('b', {}, 'Claude Code'), h('span', { class: 'grow' }), skillBtn), h('div', { class: 'hint' }, S.features.agentTools ? 'Claude gets the crew_* tools through Agent Tools. The /crew skill teaches it when and how to delegate; it loads only when used.' : '⚠ Install the Agent Tools module so Claude can use Crew’s tools.')),
+    h('div', { style: 'display:flex;gap:18px;margin:6px 0 12px' }, h('label', { class: 'toggle' }, cards, 'Progress card on the lead’s pane'), h('label', { class: 'toggle' }, notify, 'Notify when a card fails or asks')),
+    h('div', { class: 'agentset' }, h('div', { class: 'hd' }, h('b', {}, 'Lead chats: Claude Code and Codex'), h('span', { class: 'grow' }), skillBtn), h('div', { class: 'hint' }, S.features.agentTools ? 'Any Claude Code or Codex chat in Vice can lead: both get the crew_* tools through Agent Tools. The crew skill (/crew in Claude Code, $crew in Codex) teaches the lead when and how to delegate; it loads only when used.' : '⚠ Install the Agent Tools module so Claude Code and Codex can use Crew’s tools.')),
     h(
       'div',
       { class: 'foot' },
@@ -939,7 +958,7 @@ async function settingsDialog() {
           class: 'btn primary',
           onclick: async () => {
             const agents = {};
-            for (const b of boxes) agents[b.id] = { enabled: b.f.enabled.checked, bin: b.f.bin.value.trim(), tiers: b.f.tiers.value(), parallel: Math.max(1, Math.min(8, Number(b.f.parallel.value) || 2)), permission: b.f.permission.value, ...(b.f.network ? { network: b.f.network.checked } : {}) };
+            for (const b of boxes) agents[b.id] = { enabled: b.f.enabled.checked, bin: b.f.bin.value.trim(), tiers: b.f.tiers.value(), parallel: Math.max(1, Math.min(8, Number(b.f.parallel.value) || 2)), permission: b.f.permission.value, ...(b.f.network ? { network: b.f.network.checked } : {}), ...(b.f.accounts ? { accountsOff: b.f.accounts.filter((x) => x.x.signedIn && !x.box.checked).map((x) => x.id) } : {}) };
             S.settings = await api('saveSettings', {
               agents,
               timeoutMin: Math.max(1, Number(timeout.value) || 30),
@@ -948,6 +967,7 @@ async function settingsDialog() {
               activityCards: cards.checked,
               notify: notify.checked,
             });
+            S.accounts = await api('accounts').catch(() => S.accounts);
             closeModal();
           },
         },
@@ -980,17 +1000,31 @@ function renderEmpty() {
       { class: 'inner' },
       hero,
       h('h1', {}, 'Your agents, working as a crew'),
-      h('p', {}, 'Claude plans and decides. Codex and Gemini do the heavy lifting in the background on their own subscriptions, each in its own git worktree. Crew merges and checks their work, so Claude spends tokens only on what matters.'),
+      h('p', {}, 'A lead chat (Claude Code or Codex) plans and decides. Codex, Gemini and your Claude subscriptions do the heavy lifting in the background, each in its own git worktree. Crew merges and checks their work, so the lead spends tokens only on what matters.'),
       h(
         'div',
         { class: 'steps' },
-        h('div', {}, h('b', {}, '1'), h('span', {}, S.features.agentTools ? 'Agent Tools is on: Claude can use the crew_* tools.' : 'Install the Agent Tools module (Claude gets the crew_* tools from it).')),
-        h('div', {}, h('b', {}, '2'), h('span', {}, 'Optional: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), settingsDialog()) }, 'install the /crew skill'), ' so Claude knows when to delegate.')),
-        h('div', {}, h('b', {}, '3'), h('span', {}, 'Ask Claude: ', h('code', {}, '/crew map every IPC call in electron/ and summarise it'))),
+        h('div', {}, h('b', {}, '1'), h('span', {}, S.features.agentTools ? 'Agent Tools is on: Claude Code and Codex can use the crew_* tools.' : 'Install the Agent Tools module (the lead gets the crew_* tools from it).')),
+        h('div', {}, h('b', {}, '2'), h('span', {}, 'Optional: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), settingsDialog()) }, 'install the /crew skill'), ' so the lead knows when to delegate.')),
+        h('div', {}, h('b', {}, '3'), h('span', {}, 'Ask the lead: ', h('code', {}, '/crew map every IPC call in electron/ and summarise it'), ' (in Codex: ', h('code', {}, '$crew …'), ')')),
       ),
-      h('div', {}, h('button', { class: 'btn primary', onclick: () => newRunDialog() }, 'New crew'), ' ', h('button', { class: 'btn', onclick: settingsDialog }, 'Settings')),
+      h('div', {}, h('button', { class: 'btn primary', onclick: () => newRunDialog() }, 'New crew'), ' ', h('button', { class: 'btn', onclick: () => leadChat('codex') }, 'Lead with Codex'), ' ', h('button', { class: 'btn', onclick: settingsDialog }, 'Settings')),
     ),
   );
+}
+
+/** A lead chat in a project folder (asked for when none is known): the lead opens the Crew pane itself. */
+async function leadChat(tool) {
+  let folder = localStorage.getItem(LAST_FOLDER) || (S.view && S.view.cwd) || '';
+  const picked = await api('pickFolder').catch(() => null);
+  if (picked) folder = picked;
+  else if (!folder) return;
+  localStorage.setItem(LAST_FOLDER, folder);
+  try {
+    await api('leadChat', tool, folder);
+  } catch (err) {
+    alertBox(err);
+  }
 }
 
 function renderCompanionEmpty(box) {
@@ -1008,10 +1042,10 @@ function renderCompanionEmpty(box) {
       'div',
       { class: 'inner' },
       hero,
-      h('h1', {}, '← Talk to Claude'),
-      h('p', {}, 'Ask for anything in the chat on the left, as usual. When the work is big, Claude hands it to Codex and Gemini — on your other subscriptions — and the crew shows up here live.'),
+      h('h1', {}, '← Talk to the lead'),
+      h('p', {}, 'Ask for anything in the chat on the left, as usual. When the work is big, the lead hands it to Codex, Gemini and Claude — on your other subscriptions — and the crew shows up here live.'),
       h('p', { class: 'hint' }, LEAD_CWD),
-      S.features.agentTools ? null : h('p', { class: 'warnline' }, 'Install the Agent Tools module so Claude can reach the crew.'),
+      S.features.agentTools ? null : h('p', { class: 'warnline' }, 'Install the Agent Tools module so the lead can reach the crew.'),
     ),
   );
 }

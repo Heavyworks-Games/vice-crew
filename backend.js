@@ -1,5 +1,5 @@
 'use strict';
-// Crew for Vice: the lead agent (Claude) hands task cards to helper agents (Codex, Gemini, Claude API) that
+// Crew for Vice: the lead agent (Claude or Codex) hands task cards to helper agents (Codex, Gemini, Claude) that
 // run headless in the background, each in its own git worktree. Crew merges their work, runs the
 // check and reports back in a few lines, so the lead spends its tokens on decisions only.
 // The tab shows every run as a live node graph.
@@ -12,6 +12,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { Crew, mergeSettings, fmtMs, fmtTok } = require('./lib/crew');
 const { AGENTS } = require('./lib/agents');
+const { claudeAccounts, pickAccount, resolveCommand } = require('./lib/accounts');
 const G = require('./lib/git');
 
 const send = (ch, payload) => {
@@ -90,7 +91,32 @@ async function claudeSdkLaunch() {
   if (!vice.agents || typeof vice.agents.claudeSdk !== 'function') throw new Error('this Vice has no Agent SDK helper: update Vice to 0.2.4 or newer');
   return vice.agents.claudeSdk();
 }
-const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a), quota: quotaByAgent, launchers: { claude: claudeSdkLaunch } });
+// Claude subscription helper: Claude Code itself (claude -p) on a config folder that is signed in
+// with a subscription. Vice knows the folders (its Accounts); a folder with an API key only is
+// not one of them. No key or token is read here: Claude Code signs in by itself from the folder.
+let accountCache = null;
+async function subAccounts() {
+  if (accountCache && Date.now() - accountCache.t < 20000) return accountCache.list;
+  let dirs = [''];
+  try {
+    if (vice.agents && typeof vice.agents.claudeConfigDirs === 'function') dirs = await vice.agents.claudeConfigDirs();
+  } catch {
+    /* no permission or an old Vice: the default folder only */
+  }
+  if (!dirs.includes('')) dirs = ['', ...dirs];
+  const list = claudeAccounts(dirs);
+  accountCache = { t: Date.now(), list };
+  return list;
+}
+async function claudeSubLaunch(ctx = {}) {
+  const cfg = settings().agents.claudesub || {};
+  const picked = pickAccount(await subAccounts(), { off: cfg.accountsOff || [], busy: ctx.busy || {}, resting: ctx.resting || {} });
+  if (!picked.account) throw Object.assign(new Error(picked.error), { quota: !!picked.quota, until: picked.until || 0 });
+  const { command, args } = resolveCommand(cfg.bin || AGENTS.claudesub.bin);
+  const a = picked.account;
+  return { command, args, env: a.dir ? { CLAUDE_CONFIG_DIR: a.dir } : {}, account: { id: a.id, name: a.name } };
+}
+const crew = new Crew({ dataDir: vice.dataDir, settings, log: (...a) => vice.log(...a), quota: quotaByAgent, launchers: { claude: claudeSdkLaunch, claudesub: claudeSubLaunch } });
 setTimeout(() => crew.checkLaunchers().catch(() => {}), 3000).unref?.();
 // first look shortly after start, then every 3 minutes (cheap: agy only asks the server)
 setTimeout(refreshQuota, 4000).unref?.();
@@ -120,10 +146,36 @@ function waitCommand(run) {
   return `ELECTRON_RUN_AS_NODE=1 "${exe}" ${args}`;
 }
 
+// How long one crew_wait call may block, per lead. Claude Code waits with wait.js in the
+// background instead. Codex has no background wake-up, so its one call blocks until a card ends:
+// as long as the tool timeout Codex has for this server allows (Agent Tools sets it in
+// ~/.codex/config.toml; Codex's own default is 60 s).
+const WAIT_DEFAULT_MAX = 100;
+const WAIT_HARD_MAX = 840;
+let codexTimeout = null;
+function codexToolTimeoutSec() {
+  if (codexTimeout && Date.now() - codexTimeout.t < 60000) return codexTimeout.v;
+  let v = 60;
+  try {
+    const toml = fs.readFileSync(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'), 'utf8');
+    const sec = toml.match(/^\s*\[mcp_servers\.(?:"vice-agent-tools"|'vice-agent-tools'|vice-agent-tools)\]([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m);
+    const m = sec && sec[1].match(/^\s*tool_timeout_sec\s*=\s*([\d.]+)/m);
+    if (m) v = Number(m[1]) || 60;
+  } catch {
+    /* no Codex config */
+  }
+  codexTimeout = { t: Date.now(), v };
+  return v;
+}
+function maxWaitSec(agent) {
+  if (agent !== 'codex') return WAIT_DEFAULT_MAX;
+  return Math.max(30, Math.min(WAIT_HARD_MAX, Math.floor(codexToolTimeoutSec()) - 45));
+}
+
 const waitHint = (run, agent) =>
   agent === 'claude'
     ? `To wait without spending turns, run this with Bash in the background (run_in_background), then call crew_wait when it ends:\n${waitCommand(run)}`
-    : `Call crew_wait again to keep waiting.`;
+    : `To wait, call crew_wait with run "${run.id}" and waitSeconds: ${maxWaitSec(agent)}. The call returns as soon as a card finishes, fails or asks; call it again while cards are open. Do not do the cards' work yourself while you wait.`;
 
 // ------------------------------------------------------------------ agent tools
 
@@ -144,7 +196,7 @@ const CARD_SCHEMA = {
     title: { type: 'string' },
     body: { type: 'string', description: 'Everything the helper needs: goal, context, exact steps, what done means. The helper sees nothing else.' },
     mode: { type: 'string', enum: ['read', 'write'], description: 'read: research / review, no changes. write: code changes (merged by Crew).' },
-    agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'agclaude', 'claude'], description: 'auto (default): codex writes, gemini reads, heavy reads go to agclaude (Claude via Antigravity, own quota); it follows the quotas left. claude: API credits, if asked.' },
+    agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'agclaude', 'claudesub', 'claude'], description: 'auto (default): by quota left, off your own plan. claudesub: Claude subscriptions. agclaude: Claude via Antigravity. claude: API credits, if asked.' },
     tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Model size (default standard). light: search, listing, short summaries, mechanical edits. heavy: only tricky design, subtle bugs, careful review.' },
     files: { type: 'array', items: { type: 'string' }, description: 'write: the repo-relative files it may change.' },
     after: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first.' },
@@ -163,7 +215,7 @@ const TOOLS = [
   {
     name: 'post',
     description:
-      'Delegate work to helper agents (Codex, Gemini) that run in the background on their own plans, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review, a PNG image (Gemini read card). Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id; then wait with crew_wait.',
+      'Delegate work to helper agents that run in the background on their own plans, to save your tokens. Use it only for big, separable work: reading/summarising many files, implementing a well-specified change, a review, a PNG image (Gemini read card). Do small work (< ~20 lines) yourself. Each card is self-contained (the helper sees only the card), uses one instruction per sentence, and names the files it may change; cards without "after" run in parallel and must not change the same files. Write cards run in their own git worktree; Crew merges them into crew/<run>/integration and runs `check` after each merge. Returns the run id.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -210,13 +262,13 @@ const TOOLS = [
   {
     name: 'wait',
     description:
-      'Wait (up to waitSeconds, max 100) for results of a Crew run. Returns each card that finished, failed or asked a question since the last call, with its summary, once. Check each result; use crew_show for a diff only when needed.',
+      'Wait (up to waitSeconds) for results of a Crew run. Returns each card that finished, failed or asked a question since the last call, with its summary, once. Check each result; use crew_show for a diff only when needed. waitSeconds: max 100, or what crew_post named.',
     inputSchema: {
       type: 'object',
       properties: { run: { type: 'string' }, waitSeconds: { type: 'number' }, all: { type: 'boolean', description: 'Show every card again.' } },
       required: ['run'],
     },
-    timeoutMs: 115000,
+    timeoutMs: (WAIT_HARD_MAX + 20) * 1000,
     openUi: true,
   },
   {
@@ -272,7 +324,7 @@ const tools = {
     const run = await crew.post({ ...args, cwd, lead: { agent: meta.agent, sessionId: meta.sessionId } });
     showCard(run);
     const lines = [`Posted run ${run.id} "${run.title}" with ${run.cards.length} card(s):`];
-    for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
+    for (const c of run.cards) lines.push(`- ${c.id}: ${AGENTS[c.agent].name}${c.agent === 'claudesub' ? ' (subscription)' : ''}, ${c.mode}${c.after.length ? `, after ${c.after.join(', ')}` : ''}`);
     if (run.branch) lines.push(`Write cards merge into ${run.branch}${run.check ? `, checked with \`${run.check}\` (first once on the untouched code)` : ''}.`);
     if (run.big && run.sparseNote) lines.push(`${run.sparseNote}${run.include && run.include.length ? ` Also checked out (include): ${args.include.join(', ')}.` : ' Pass include: [paths] if the check or a card needs left-out files.'}`);
     if (run.copy && run.copy.length) lines.push(`Copied into every worktree: ${run.copy.join(', ')}.`);
@@ -284,7 +336,8 @@ const tools = {
     return lines.join('\n');
   },
   async wait(args, meta) {
-    const waitMs = Math.max(0, Math.min(100, args.waitSeconds == null ? 90 : Number(args.waitSeconds))) * 1000;
+    const max = maxWaitSec(meta.agent);
+    const waitMs = Math.max(0, Math.min(max, args.waitSeconds == null ? Math.min(90, max) : Number(args.waitSeconds) || 0)) * 1000;
     const { run, events } = await crew.wait(args.run, { waitMs, all: !!args.all });
     const text = crew.report(run, args.all ? run.events : events);
     if (crew.isSettled(run)) {
@@ -537,7 +590,7 @@ crew.on('change', (runId) => {
   }
 });
 
-// ------------------------------------------------------------------ the /crew skill for Claude Code
+// ------------------------------------------------------------------ the crew skill (Claude Code: /crew, Codex: $crew)
 
 const SKILL_SRC = path.join(vice.moduleDir || __dirname, 'skill', 'SKILL.md');
 const MARK = '<!-- installed by Vice Crew -->';
@@ -548,6 +601,9 @@ async function claudeHomes() {
   } catch {
     /* no permission or old Vice */
   }
+  // Codex reads skills from its own home (the same SKILL.md format): a Codex lead gets it too
+  const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  if (fs.existsSync(codexHome)) dirs.push(codexHome);
   return [...new Set(dirs.map((d) => path.normalize(d)))];
 }
 const skillFile = (home) => path.join(home, 'skills', 'crew', 'SKILL.md');
@@ -621,6 +677,12 @@ async function listModels() {
     codex: [],
     gemini: [],
     agclaude: [],
+    claudesub: [
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'most capable' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'fast and capable' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'fastest, lightest on the plan' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', note: '' },
+    ],
     claude: [
       { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'most capable' },
       { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'fast and capable' },
@@ -649,8 +711,26 @@ async function listModels() {
   return list;
 }
 
+/** The Claude accounts for the Settings dialog: which are signed in, switched off, resting. */
+async function accountsView() {
+  const off = (settings().agents.claudesub || {}).accountsOff || [];
+  const { resting } = crew.accountCtx('claudesub');
+  return (await subAccounts().catch(() => [])).map((a) => ({ id: a.id, name: a.name, email: a.email, plan: a.plan, signedIn: a.signedIn, on: a.signedIn && !off.includes(a.id), restingUntil: resting[a.id] || 0 }));
+}
+
 const api = {
   models: listModels,
+  accounts() {
+    accountCache = null;
+    return accountsView();
+  },
+  /** A lead chat for a folder: a Codex (or Claude) terminal in Vice. It opens the Crew pane itself (crew_open). */
+  async leadChat(tool, cwd) {
+    if (!['codex', 'claude'].includes(tool)) throw new Error(`Unknown lead "${tool}".`);
+    if (!cwd || !fs.existsSync(cwd)) throw new Error('Pick a project folder first.');
+    await vice.terminal.open({ tool, cwd });
+    return true;
+  },
   async state() {
     const runs = [...crew.runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => crew.summary(r));
     // a launch from the New menu that the tab has not shown yet (it was opening)
@@ -658,7 +738,7 @@ const api = {
     pendingLaunch = null;
     const select = pendingSelect && Date.now() - pendingSelect.t < 60000 ? pendingSelect.run : null;
     pendingSelect = null;
-    return { runs, launch, select, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color, launch: !!a.launch })) };
+    return { runs, launch, select, settings: settings(), usage: crew.usage(), quota: quotaView(), features: features(), skill: await skillState(), agents: Object.values(AGENTS).map((a) => ({ id: a.id, name: a.name, color: a.color, launch: !!a.launch, accounts: !!a.accounts })), accounts: await accountsView() };
   },
   /** The tab showed the launch it got live. */
   paired(sessionId, on) {
@@ -714,6 +794,8 @@ const api = {
     const next = { ...cur, ...patch, agents: { ...(cur.agents || {}) } };
     for (const [id, p] of Object.entries((patch && patch.agents) || {})) next.agents[id] = { ...((cur.agents || {})[id] || {}), ...p };
     vice.storage.set('settings', next);
+    accountCache = null;
+    crew.checkLaunchers().catch(() => {});
     crew.tick();
     return settings();
   },
@@ -722,7 +804,22 @@ const api = {
     const out = {};
     const ready = await crew.checkLaunchers();
     for (const a of Object.values(AGENTS)) {
-      if (a.launch) {
+      if (a.accounts) {
+        const on = (await accountsView()).filter((x) => x.on);
+        if (ready[a.id]) out[a.id] = { ok: false, error: ready[a.id] };
+        else {
+          let cmd = null;
+          try {
+            cmd = resolveCommand(s.agents[a.id].bin || a.bin);
+          } catch (err) {
+            out[a.id] = { ok: false, error: err.message };
+          }
+          if (cmd) {
+            const v = await probe(cmd.command, [...cmd.args, '--version']);
+            out[a.id] = v.ok ? { ok: true, version: `${on.length} account(s): ${on.map((x) => x.name).join(', ')} · ${v.version}` } : v;
+          }
+        }
+      } else if (a.launch) {
         let profile = '';
         if (!ready[a.id]) profile = ((await claudeSdkLaunch().catch(() => null)) || {}).profile?.name || '';
         out[a.id] = ready[a.id] ? { ok: false, error: ready[a.id] } : { ok: true, version: `Agent SDK · ${profile || 'API key'}` };
@@ -765,4 +862,4 @@ if (ipcMain && typeof ipcMain.handle === 'function') {
   });
 }
 
-module.exports = { api, tools, TOOLS, crew };
+module.exports = { api, tools, TOOLS, crew, maxWaitSec };
